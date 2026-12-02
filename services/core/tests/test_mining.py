@@ -40,9 +40,15 @@ class MiningTests(unittest.TestCase):
         # Подпись проверяет тестовая функция. Поиск хеша выполняет майнер.
         chain = Blockchain(lambda k, m, s: k == key and s == b"ok", GenesisBlock(8), initial)
         pool = Mempool()
-        for tx in (bad, valid, conflict):
-            pool.add(tx)
         validator = Validator(chain, pool)
+        with self.assertRaises(ValueError):
+            validator.accept_transaction(bad)
+        self.assertEqual(len(pool), 0)
+        self.assertTrue(validator.accept_transaction(valid))
+        self.assertFalse(validator.accept_transaction(valid))
+        with self.assertRaises(ValueError):
+            validator.accept_transaction(conflict)
+        self.assertEqual(pool.get_transactions(), (valid,))
         self.assertEqual(validator.get_valid_transactions(), (valid,))
         self.assertEqual(chain.utxo_set.outputs, initial.outputs)
 
@@ -53,7 +59,7 @@ class MiningTests(unittest.TestCase):
         self.assertEqual(block.block_hash[0], 0)
         self.assertEqual(block.transactions, (valid,))
         self.assertEqual(chain.utxo_set.outputs, {(valid.tx_id, i): out for i, out in enumerate(outputs)})
-        self.assertEqual(pool.get_transactions(), (bad, conflict))
+        self.assertEqual(pool.get_transactions(), ())
 
     def test_spend_mined_output_in_next_block(self):
         alice_key, bob_key = b"alice", b"bob"
@@ -82,7 +88,7 @@ class MiningTests(unittest.TestCase):
         miner = Miner()
 
         # В первом блоке Алиса платит Бобу и получает сдачу.
-        pool.add(payment)
+        validator.accept_transaction(payment)
         first = miner.mine_next_block(validator)
         self.assertEqual(first.transactions, (payment,))
         self.assertEqual(first.header.prev_hash, genesis.block_hash.hex())
@@ -94,8 +100,9 @@ class MiningTests(unittest.TestCase):
         self.assertEqual(len(pool), 0)
 
         # Во втором блоке Боб тратит полученный выход. Повтор платежа Алисы уже недействителен.
-        pool.add(payment)
-        pool.add(onward)
+        with self.assertRaises(ValueError):
+            validator.accept_transaction(payment)
+        validator.accept_transaction(onward)
         second = miner.mine_next_block(validator)
         self.assertEqual(second.transactions, (onward,))
         self.assertEqual(second.header.prev_hash, first.block_hash.hex())
@@ -107,4 +114,56 @@ class MiningTests(unittest.TestCase):
             (onward.tx_id, 0): TxOutput(carol, 5),
             (onward.tx_id, 1): TxOutput(bob, 2),
         })
-        self.assertEqual(pool.get_transactions(), (payment,))
+        self.assertEqual(pool.get_transactions(), ())
+
+    def test_revalidate_after_external_block(self):
+        # Подтверждение родителя сохраняет потомка; конфликт удаляет обоих.
+        for conflicting in (False, True):
+            with self.subTest(conflicting=conflicting):
+                key = b"alice"
+                address = hashlib.sha256(key).hexdigest()
+                initial = UTXOSet()
+                initial.add(bytes(32), 0, TxOutput(address, 10))
+                chain = Blockchain(
+                    lambda k, m, s: k == key and s == b"ok",
+                    GenesisBlock(0),
+                    initial,
+                )
+                pool = Mempool()
+                validator = Validator(chain, pool)
+                parent = Transaction(
+                    (TxInput(bytes(32), 0, key, b"ok"),),
+                    (TxOutput(address, 7), TxOutput(address, 3)),
+                )
+                child = Transaction(
+                    (TxInput(parent.tx_id, 0, key, b"ok"),),
+                    (TxOutput(address, 7),),
+                )
+                validator.accept_transaction(parent)
+                validator.accept_transaction(child)
+                self.assertEqual(validator.get_valid_transactions(), (parent, child))
+                self.assertEqual(chain.utxo_set.outputs, initial.outputs)
+
+                included = Transaction(parent.inputs, (TxOutput(address, 10),)) if conflicting else parent
+                block = Block(
+                    BlockHeader(
+                        height=1,
+                        prev_hash=chain.tip.block_hash.hex(),
+                        tx_root=calculate_merkle_root((included,)),
+                        timestamp=chain.tip.header.timestamp,
+                        difficulty_bits=0,
+                        nonce=0,
+                    ),
+                    (included,),
+                )
+                chain.add_block(block)
+                for transaction in block.transactions:
+                    pool.remove(transaction.tx_id)
+                confirmed_utxos = chain.utxo_set.outputs.copy()
+                staged = validator.revalidate_mempool()
+
+                self.assertEqual(pool.get_transactions(), () if conflicting else (child,))
+                self.assertEqual(chain.utxo_set.outputs, confirmed_utxos)
+                if not conflicting:
+                    self.assertNotIn((parent.tx_id, 0), staged.outputs)
+                    self.assertEqual(staged.get(child.tx_id, 0), TxOutput(address, 7))

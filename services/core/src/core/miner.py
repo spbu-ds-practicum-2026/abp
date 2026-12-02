@@ -34,4 +34,5 @@ class Miner:
         # Удаляем переводы из мемпула только после принятия блока.
         for transaction in transactions:
             validator.mempool.remove(transaction.tx_id)
+        validator.revalidate_mempool()
         return block
