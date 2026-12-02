@@ -1,7 +1,9 @@
-from dataclasses import dataclass
 import hashlib
 import json
-from typing import Callable
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from core.core_types import TXID
 
 
 @dataclass(frozen=True)
@@ -84,8 +86,8 @@ class Transaction:
         return text.encode("utf-8")
 
     @property
-    def tx_id(self) -> bytes:
-        return hashlib.sha256(self.to_bytes()).digest()
+    def tx_id(self) -> TXID:
+        return hashlib.sha256(self.to_bytes()).hexdigest()
 
 
 # Функция получает публичный ключ, байты для подписи и подпись
