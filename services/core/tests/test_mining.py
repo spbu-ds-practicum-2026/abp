@@ -52,13 +52,15 @@ class MiningTests(unittest.TestCase):
         self.assertEqual(validator.get_valid_transactions(), (valid,))
         self.assertEqual(chain.utxo_set.outputs, initial.outputs)
 
-        block = Miner().mine_next_block(validator)
+        block = Miner().mine_next_block(validator, alice)
         self.assertIs(chain.tip, block)
         self.assertEqual(block.header.prev_hash, chain.get_block(0).block_hash.hex())
         self.assertEqual(block.header.height, 1)
         self.assertEqual(block.block_hash[0], 0)
-        self.assertEqual(block.transactions, (valid,))
-        self.assertEqual(chain.utxo_set.outputs, {(valid.tx_id, i): out for i, out in enumerate(outputs)})
+        self.assertEqual(block.transactions[1:], (valid,))
+        expected_utxos = {(valid.tx_id, i): out for i, out in enumerate(outputs)}
+        expected_utxos[(block.transactions[0].tx_id, 0)] = TxOutput(alice, chain.block_reward)
+        self.assertEqual(chain.utxo_set.outputs, expected_utxos)
         self.assertEqual(pool.get_transactions(), ())
 
     def test_spend_mined_output_in_next_block(self):
@@ -89,11 +91,12 @@ class MiningTests(unittest.TestCase):
 
         # В первом блоке Алиса платит Бобу и получает сдачу.
         validator.accept_transaction(payment)
-        first = miner.mine_next_block(validator)
-        self.assertEqual(first.transactions, (payment,))
+        first = miner.mine_next_block(validator, alice)
+        self.assertEqual(first.transactions[1:], (payment,))
         self.assertEqual(first.header.prev_hash, genesis.block_hash.hex())
         self.assertEqual(first.block_hash[0], 0)
         self.assertEqual(chain.utxo_set.outputs, {
+            (first.transactions[0].tx_id, 0): TxOutput(alice, chain.block_reward),
             (payment.tx_id, 0): TxOutput(bob, 7),
             (payment.tx_id, 1): TxOutput(alice, 3),
         })
@@ -103,14 +106,16 @@ class MiningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validator.accept_transaction(payment)
         validator.accept_transaction(onward)
-        second = miner.mine_next_block(validator)
-        self.assertEqual(second.transactions, (onward,))
+        second = miner.mine_next_block(validator, alice)
+        self.assertEqual(second.transactions[1:], (onward,))
         self.assertEqual(second.header.prev_hash, first.block_hash.hex())
         self.assertEqual(second.block_hash[0], 0)
         self.assertEqual(chain.blocks, [genesis, first, second])
         self.assertEqual(chain.tip.header.height, 2)
         self.assertEqual(chain.utxo_set.outputs, {
             (payment.tx_id, 1): TxOutput(alice, 3),
+            (first.transactions[0].tx_id, 0): TxOutput(alice, chain.block_reward),
+            (second.transactions[0].tx_id, 0): TxOutput(alice, chain.block_reward),
             (onward.tx_id, 0): TxOutput(carol, 5),
             (onward.tx_id, 1): TxOutput(bob, 2),
         })
@@ -145,16 +150,19 @@ class MiningTests(unittest.TestCase):
                 self.assertEqual(chain.utxo_set.outputs, initial.outputs)
 
                 included = Transaction(parent.inputs, (TxOutput(address, 10),)) if conflicting else parent
+                coinbase = Transaction(
+                    (), (TxOutput(address, chain.block_reward),), coinbase_height=1
+                )
                 block = Block(
                     BlockHeader(
                         height=1,
                         prev_hash=chain.tip.block_hash.hex(),
-                        tx_root=calculate_merkle_root((included,)),
+                        tx_root=calculate_merkle_root((coinbase, included)),
                         timestamp=chain.tip.header.timestamp,
                         difficulty_bits=0,
                         nonce=0,
                     ),
-                    (included,),
+                    (coinbase, included),
                 )
                 chain.add_block(block)
                 for transaction in block.transactions:

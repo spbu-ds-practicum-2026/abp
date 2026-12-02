@@ -25,6 +25,9 @@ class Validator:
 
     def accept_transaction(self, transaction: Transaction) -> bool:
         """Добавить проверенную tx; дубликат — False, неверная tx — ValueError."""
+        # Награду создаёт майнер при сборке блока, клиент не отправляет её в мемпул.
+        if transaction.is_coinbase:
+            raise ValueError("Coinbase нельзя отправлять в мемпул")
         staged_utxos = self.revalidate_mempool()
         if self.mempool.get(transaction.tx_id) is not None:
             return False #Если транзакция уже в мемпуле то отклонить 
