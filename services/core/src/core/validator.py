@@ -1,5 +1,5 @@
 from .blockchain import Blockchain
-from .mempool import Mempool
+from node.storage.mempool import Mempool
 from .transaction import Transaction, UTXOSet
 
 

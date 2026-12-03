@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from core.block import Block, BlockHeader, GenesisBlock, calculate_merkle_root
 from core.blockchain import BLOCK_REWARD, Blockchain
-from core.mempool import Mempool
+from node.storage.mempool import Mempool
 from core.miner import Miner
 from core.transaction import Transaction, TxInput, TxOutput, UTXOSet
 from core.validator import Validator

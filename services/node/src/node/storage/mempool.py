@@ -20,7 +20,7 @@ class Mempool:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def get(self, tx_id: TXID) -> PendingTransaction | None:
+   async def get(self, tx_id: TXID) -> PendingTransaction | None:
         return await self._session.get(PendingTransaction, tx_id)
 
     async def get_all(self) -> tuple[Transaction, ...]:
