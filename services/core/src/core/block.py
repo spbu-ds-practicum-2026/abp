@@ -9,7 +9,7 @@ def calculate_merkle_root(
     transactions: list[Transaction] | tuple[Transaction, ...],
 ) -> str:
     # Листья дерева — tx_id транзакций в том же порядке, что и в блоке.
-    level = [transaction.tx_id for transaction in transactions]
+    level = [bytes.fromhex(transaction.tx_id) for transaction in transactions]
 
     if not level:
         return hashlib.sha256(b"").hexdigest()

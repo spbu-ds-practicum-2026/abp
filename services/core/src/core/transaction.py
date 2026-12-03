@@ -8,7 +8,7 @@ from core.core_types import TXID
 
 @dataclass(frozen=True)
 class TxInput:
-    previous_tx_id: bytes
+    previous_tx_id: TXID
     output_index: int
     public_key: bytes
     signature: bytes
@@ -41,7 +41,7 @@ class Transaction:
         data = {
             "inputs": [
                 {
-                    "previous_tx_id": tx_input.previous_tx_id.hex(),
+                    "previous_tx_id": tx_input.previous_tx_id,
                     "output_index": tx_input.output_index,
                     "public_key": tx_input.public_key.hex(),
                 }
@@ -70,7 +70,7 @@ class Transaction:
         data = {
             "inputs": [
                 {
-                    "previous_tx_id": tx_input.previous_tx_id.hex(),
+                    "previous_tx_id": tx_input.previous_tx_id,
                     "output_index": tx_input.output_index,
                     "public_key": tx_input.public_key.hex(),
                     "signature": tx_input.signature.hex(),
@@ -112,11 +112,11 @@ VerifySignature = Callable[[bytes, bytes, bytes], bool]
 class UTXOSet:
     def __init__(self) -> None:
         # Ключ — (ID создавшей транзакции, индекс выхода), значение — выход
-        self.outputs: dict[tuple[bytes, int], TxOutput] = {}
+        self.outputs: dict[tuple[TXID, int], TxOutput] = {}
 
     def add(
         self,
-        tx_id: bytes,
+        tx_id: TXID,
         output_index: int,
         output: TxOutput,
     ) -> None:
@@ -125,10 +125,10 @@ class UTXOSet:
             raise ValueError("Такой выход уже добавлен")
         self.outputs[key] = output
 
-    def get(self, tx_id: bytes, output_index: int) -> TxOutput:
+    def get(self, tx_id: TXID, output_index: int) -> TxOutput:
         return self.outputs[(tx_id, output_index)]
 
-    def spend(self, tx_id: bytes, output_index: int) -> TxOutput:
+    def spend(self, tx_id: TXID, output_index: int) -> TxOutput:
         return self.outputs.pop((tx_id, output_index))
 
     def apply(
@@ -148,7 +148,7 @@ class UTXOSet:
                 raise ValueError("Сумма каждого выхода должна быть положительным целым числом")
 
         spent_outputs: list[TxOutput] = []
-        seen_inputs: set[tuple[bytes, int]] = set()
+        seen_inputs: set[tuple[TXID, int]] = set()
         message = tx.signing_bytes()
 
         for tx_input in tx.inputs:
@@ -207,7 +207,7 @@ class UTXOSet:
 if __name__ == "__main__":
     # Создаём тестовый выход, принадлежащий публичному ключу входа.
     utxo_set = UTXOSet()
-    previous_tx_id = b"debug-transaction"
+    previous_tx_id = hashlib.sha256(b"debug-transaction").hexdigest()
     public_key = b"debug-public-key"
     alice_address = hashlib.sha256(public_key).hexdigest()
     output = TxOutput(recipient=alice_address, amount=10)
@@ -240,7 +240,7 @@ if __name__ == "__main__":
         )
 
     assert transaction.to_bytes() == transaction.to_bytes()
-    assert len(transaction.tx_id) == 32
+    assert len(transaction.tx_id) == 64
     utxo_set.apply(transaction, debug_verify_signature)
 
     # Проверяем, что старый выход удалён, а оба новых доступны.
@@ -248,4 +248,4 @@ if __name__ == "__main__":
     assert utxo_set.get(transaction.tx_id, 0).amount == 7
     assert utxo_set.get(transaction.tx_id, 1).amount == 3
     print("Перевод применён: старый выход потрачен, новые выходы созданы")
-    print("tx_id (32 байта):", transaction.tx_id.hex())
+    print("tx_id (64 hex-символа):", transaction.tx_id)

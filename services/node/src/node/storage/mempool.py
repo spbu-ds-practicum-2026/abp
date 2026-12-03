@@ -1,8 +1,6 @@
-from select import select
-
 from core.core_types import TXID
 from core.transaction import Transaction
-from sqlalchemy import JSON
+from sqlalchemy import JSON, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -20,11 +18,11 @@ class Mempool:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-   async def get(self, tx_id: TXID) -> PendingTransaction | None:
+    async def get(self, tx_id: TXID) -> PendingTransaction | None:
         return await self._session.get(PendingTransaction, tx_id)
 
-    async def get_all(self) -> tuple[Transaction, ...]:
-        """Вернуть текущие транзакции в порядке добавления"""
+    async def get_all(self) -> tuple[PendingTransaction, ...]:
+        """Вернуть записи мемпула; транзакция находится в поле transaction."""
         result = await self._session.scalars(select(PendingTransaction))
         return tuple(result.all())
 

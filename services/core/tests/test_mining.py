@@ -28,7 +28,7 @@ class MiningTests(unittest.TestCase):
         key = b"alice"
         alice = hashlib.sha256(key).hexdigest()
         bob = hashlib.sha256(b"bob").hexdigest()
-        initial_id = bytes(32)
+        initial_id = "0" * 64
         initial = UTXOSet()
         initial.add(initial_id, 0, TxOutput(alice, 10))
         good_input = TxInput(initial_id, 0, key, b"ok")
@@ -66,7 +66,7 @@ class MiningTests(unittest.TestCase):
     def test_spend_mined_output_in_next_block(self):
         alice_key, bob_key = b"alice", b"bob"
         alice, bob, carol = [hashlib.sha256(key).hexdigest() for key in (alice_key, bob_key, b"carol")]
-        initial_id = bytes(32)
+        initial_id = "0" * 64
         initial = UTXOSet()
         initial.add(initial_id, 0, TxOutput(alice, 10))
 
@@ -128,7 +128,7 @@ class MiningTests(unittest.TestCase):
                 key = b"alice"
                 address = hashlib.sha256(key).hexdigest()
                 initial = UTXOSet()
-                initial.add(bytes(32), 0, TxOutput(address, 10))
+                initial.add("0" * 64, 0, TxOutput(address, 10))
                 chain = Blockchain(
                     lambda k, m, s: k == key and s == b"ok",
                     GenesisBlock(0),
@@ -137,7 +137,7 @@ class MiningTests(unittest.TestCase):
                 pool = Mempool()
                 validator = Validator(chain, pool)
                 parent = Transaction(
-                    (TxInput(bytes(32), 0, key, b"ok"),),
+                    (TxInput("0" * 64, 0, key, b"ok"),),
                     (TxOutput(address, 7), TxOutput(address, 3)),
                 )
                 child = Transaction(

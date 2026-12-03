@@ -77,7 +77,7 @@ class CoinbaseTests(unittest.TestCase):
 
     def test_invalid_coinbase_rejects_entire_block(self):
         reward = self.coinbase()
-        fake_input = TxInput(bytes(32), 0, self.key, b"ok")
+        fake_input = TxInput("0" * 64, 0, self.key, b"ok")
         regular = Transaction((fake_input,), reward.outputs)
         cases = {
             "missing": (),
@@ -122,10 +122,10 @@ class CoinbaseTests(unittest.TestCase):
         self.assertEqual(self.chain.tip.header.height, 0)
 
     def test_regular_transaction_serialization_is_unchanged(self):
-        tx = Transaction((TxInput(bytes(32), 0, self.key, b"ok"),),
+        tx = Transaction((TxInput("0" * 64, 0, self.key, b"ok"),),
                          (TxOutput(self.address, 10),))
         unsigned = {
-            "inputs": [{"previous_tx_id": bytes(32).hex(), "output_index": 0,
+            "inputs": [{"previous_tx_id": "0" * 64, "output_index": 0,
                         "public_key": self.key.hex()}],
             "outputs": [{"recipient": self.address, "amount": 10}],
         }
@@ -134,4 +134,4 @@ class CoinbaseTests(unittest.TestCase):
         unsigned["inputs"][0]["signature"] = b"ok".hex()
         expected_full = json.dumps(unsigned, sort_keys=True, separators=(",", ":")).encode()
         self.assertEqual(tx.to_bytes(), expected_full)
-        self.assertEqual(tx.tx_id, hashlib.sha256(expected_full).digest())
+        self.assertEqual(tx.tx_id, hashlib.sha256(expected_full).hexdigest())
