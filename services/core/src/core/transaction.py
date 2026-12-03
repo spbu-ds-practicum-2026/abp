@@ -26,8 +26,18 @@ class Transaction:
 
     outputs: tuple[TxOutput, ...]
 
+    # None — обычный перевод. Число — номер блока, за который выдана награда.
+    # Высота входит в tx_id: награды одному майнеру в разных блоках различаются.
+    coinbase_height: int | None = None
+
+    @property
+    def is_coinbase(self) -> bool:
+        return self.coinbase_height is not None
+
     # Данные, которые подписывает клиент.
     def signing_bytes(self) -> bytes:
+        if self.is_coinbase:
+            raise ValueError("Coinbase не подписывается: её разрешает правило награды за блок")
         data = {
             "inputs": [
                 {
@@ -76,6 +86,10 @@ class Transaction:
             ],
         }
 
+        # У обычных переводов формат не меняем, чтобы сохранить их tx_id и подписи.
+        if self.is_coinbase:
+            data["coinbase_height"] = self.coinbase_height
+
         text = json.dumps(
             data,
             sort_keys=True,
@@ -122,6 +136,8 @@ class UTXOSet:
         tx: Transaction,
         verify_signature: VerifySignature,
     ) -> None:
+        if tx.is_coinbase:
+            raise ValueError("Coinbase применяется только при принятии блока")
         if not tx.inputs:
             raise ValueError("В транзакции нет входов")
         if not tx.outputs:

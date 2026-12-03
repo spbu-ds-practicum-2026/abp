@@ -1,5 +1,7 @@
 from .block import Block, BlockHeader, GenesisBlock, calculate_merkle_root
-from .transaction import UTXOSet, VerifySignature
+from .transaction import Transaction, TxOutput, UTXOSet, VerifySignature
+
+BLOCK_REWARD = 50
 
 
 class Blockchain:
@@ -26,6 +28,10 @@ class Blockchain:
     def tip(self) -> Block:
         return self.blocks[-1]
 
+    @property
+    def block_reward(self) -> int:
+        return BLOCK_REWARD
+
     def add_block(self, block: Block) -> None:
         header = block.header
         previous_header = self.tip.header
@@ -43,10 +49,38 @@ class Blockchain:
         if not block.has_valid_proof():
             raise ValueError("Блок не прошёл Proof of Work")
 
+        # Coinbase обязана быть первой и единственной в блоке.
+        if not block.transactions or not block.transactions[0].is_coinbase:
+            raise ValueError("Первая транзакция блока должна быть coinbase")
+        coinbase = block.transactions[0]
+        if any(tx.is_coinbase for tx in block.transactions[1:]):
+            raise ValueError("В блоке должна быть ровно одна coinbase")
+        if coinbase.inputs:
+            raise ValueError("У coinbase не должно быть входов и подписей")
+        if type(coinbase.coinbase_height) is not int or coinbase.coinbase_height != header.height:
+            raise ValueError("Высота coinbase должна совпадать с высотой блока")
+        if len(coinbase.outputs) != 1:
+            raise ValueError("Coinbase должна содержать один выход награды")
+        reward = coinbase.outputs[0]
+        if type(reward.amount) is not int or reward.amount != self.block_reward:
+            raise ValueError("Сумма coinbase должна равняться награде за блок")
+        if (
+            not isinstance(reward.recipient, str)
+            or len(reward.recipient) != 64
+            or any(char not in "0123456789abcdef" for char in reward.recipient)
+        ):
+            raise ValueError("Адрес майнера должен быть SHA-256 в нижнем hex-регистре")
+
+        # Все изменения сначала делаем на копии. Ошибка в любом переводе
+        # не должна оставить в настоящем UTXO частичные изменения или награду.
         updated_utxos = UTXOSet()
         updated_utxos.outputs = self.utxo_set.outputs.copy()
-        for transaction in block.transactions:
+        for transaction in block.transactions[1:]:
             updated_utxos.apply(transaction, self.verify_signature)
+
+        # Награда появляется после обычных переводов: потратить её можно
+        # начиная со следующего блока, но не внутри блока, который её создал.
+        updated_utxos.add(coinbase.tx_id, 0, reward)
 
         self.blocks.append(block)
         self.utxo_set = updated_utxos
@@ -66,7 +100,10 @@ if __name__ == "__main__":
         genesis_block=genesis,
     )
 
-    transactions = ()
+    # Даже блок без пользовательских переводов содержит награду майнеру.
+    transactions = (
+        Transaction((), (TxOutput("0" * 64, blockchain.block_reward),), coinbase_height=1),
+    )
     next_block = Block(
         header=BlockHeader(
             height=1,
