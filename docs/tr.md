@@ -135,8 +135,8 @@ flowchart TB
     peers <-->|TCP| p2p
 
     subgraph db["Node DB · хранение блоков по диапазонам высот"]
-        machineA[("Машина A<br/>Сегменты 0 и 2")]
-        machineB[("Машина B<br/>Сегмент 1")]
+        machineA[("Машина A<br/>Сегменты 1-k")]
+        machineB[("Машина B<br/>Сегмент k-n")]
     end
 
     placement --> machineA
