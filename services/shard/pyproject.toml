@@ -1,0 +1,15 @@
+[project]
+name = "shard"
+version = "0.1.0"
+description = "PMWallet block storage service"
+requires-python = ">=3.14"
+dependencies = [
+    "aiosqlite>=0.21.0",
+    "grpcio>=1.85.3",
+    "protobuf>=7.35.1,<8",
+    "sqlalchemy[asyncio]>=2.0.37",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"

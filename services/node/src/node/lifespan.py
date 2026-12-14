@@ -4,10 +4,10 @@ from contextlib import asynccontextmanager
 import structlog
 from dishka import make_async_container
 from fastapi import FastAPI
-from grpclib.server import Server
 
 from node.config import config
 from node.di import NodeProvider
+from node.grpc.server import NodeGrpcServer
 from node.grpc.service import NodeService
 
 grpc_log = structlog.get_logger("node.grpc")
@@ -16,9 +16,9 @@ node_log = structlog.get_logger("node")
 
 @asynccontextmanager
 async def node_lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    async with make_async_container(NodeProvider()) as container:
+    async with make_async_container(NodeProvider(config)) as container:
         grpc_service = await container.get(NodeService)
-        grpc_server = Server([grpc_service])
+        grpc_server = NodeGrpcServer([grpc_service])
 
         try:
             await grpc_server.start(config.grpc_host, config.grpc_port)

@@ -1,10 +1,8 @@
 from dataclasses import dataclass
 
-from .block import Block, calculate_merkle_root
+from .block import BLOCK_REWARD, MAX_BLOCK_TRANSACTIONS, Block, calculate_merkle_root
 from .core_types import TXID
 from .transaction import TxOutput, UTXOSet, VerifySignature
-
-BLOCK_REWARD = 50
 
 type Outpoint = tuple[TXID, int]
 type BlockUndo = tuple[dict[Outpoint, TxOutput], ...]
@@ -123,6 +121,8 @@ class Blockchain:
             raise ValueError("Блок не прошёл Proof of Work")
         if len({transaction.tx_id for transaction in block.transactions}) != len(block.transactions):
             raise ValueError("В блоке повторяющийся txId")
+        if len(block.transactions) > MAX_BLOCK_TRANSACTIONS + 1:
+            raise ValueError("Блок превышает лимит транзакций")
 
         # Coinbase обязана быть первой и единственной в блоке.
         if not block.transactions or not block.transactions[0].is_coinbase:

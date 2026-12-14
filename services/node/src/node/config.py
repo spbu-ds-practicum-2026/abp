@@ -22,6 +22,11 @@ class NodeConfig:
     http_port: int = 8000
     grpc_host: str = "0.0.0.0"
     grpc_port: int = 5051
+    database_path: str = "database.db"
+    allocation_file: str | None = None
+    local_shard_port: int = 5101
+    genesis_file: str | None = None
+    genesis_difficulty_bits: int = 20
     log: LogConfig = field(default_factory=LogConfig)
 
 
