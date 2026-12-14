@@ -16,10 +16,10 @@ class Miner:
             block.header.nonce += 1
         return True
 
-    def mine_next_block(self, validator: Validator, miner_address: str) -> Block:
+    async def mine_next_block(self, validator: Validator, miner_address: str) -> Block:
         chain = validator.blockchain
         parent = chain.tip
-        regular_transactions = validator.get_valid_transactions()
+        regular_transactions = await validator.get_valid_transactions()
         # Coinbase создаётся здесь, а не берётся из мемпула. Входов нет:
         # это новые монеты за работу майнера, а не перевод с чужого адреса.
         coinbase = Transaction(
@@ -43,6 +43,6 @@ class Miner:
 
         # Удаляем переводы из мемпула только после принятия блока.
         for transaction in regular_transactions:
-            validator.mempool.remove(transaction.tx_id)
-        validator.revalidate_mempool()
+            await validator.mempool.remove(transaction.tx_id)
+        await validator.revalidate_mempool()
         return block
