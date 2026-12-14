@@ -101,6 +101,41 @@ class Block:
         )
         return block_text.encode("utf-8")
 
+    @classmethod
+    def from_bytes(cls, payload: bytes) -> "Block":
+        """Восстановить блок из JSON, записанного методом to_bytes."""
+        try:
+            data = json.loads(payload.decode("utf-8"))
+        except (ValueError, RecursionError) as error:
+            raise ValueError("Некорректный JSON блока") from error
+        if not isinstance(data, dict):
+            raise ValueError("Блок должен быть JSON-объектом")
+
+        header = data.get("header")
+        transactions = data.get("transactions")
+        if not isinstance(header, dict) or not isinstance(transactions, list):
+            raise ValueError("Блок должен содержать заголовок и список транзакций")
+
+        integer_fields = ("version", "height", "timestamp", "difficulty_bits", "nonce")
+        hash_fields = ("prev_hash", "tx_root")
+        if header.keys() != set(integer_fields + hash_fields):
+            raise ValueError("В заголовке блока неверный набор полей")
+        if any(type(header[field]) is not int for field in integer_fields):
+            raise ValueError("Числовые поля заголовка блока должны быть целыми числами")
+        for field in hash_fields:
+            value = header[field]
+            if (
+                not isinstance(value, str)
+                or len(value) != 64
+                or any(char not in "0123456789abcdef" for char in value)
+            ):
+                raise ValueError(f"{field} должен быть SHA-256 в нижнем hex-регистре")
+
+        return cls(
+            BlockHeader(**header),
+            tuple(Transaction.from_dict(transaction) for transaction in transactions),
+        )
+
     @property
     def block_hash(self) -> bytes:
         return self.header.block_hash
