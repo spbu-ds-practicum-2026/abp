@@ -1,9 +1,11 @@
 import hashlib
+import json
 import unittest
+from asyncio import gather
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from core.block import GenesisBlock
+from core.block import Block, BlockHeader, GenesisBlock, calculate_merkle_root
 from core.blockchain import Blockchain
 from core.miner import Miner
 from core.transaction import Transaction, TxInput, TxOutput, UTXOSet
@@ -72,3 +74,60 @@ class AsyncMempoolTests(unittest.IsolatedAsyncioTestCase):
         self.pool.remove.assert_awaited_once_with(self.tx.tx_id)
         self.assertEqual(self.rows, {})
         self.assertEqual(sum(out.amount for out in self.chain.utxo_set.outputs.values()), 60)
+
+    async def test_peer_accepts_encoded_block_once(self):
+        peer_chain = Blockchain(
+            self.chain.verify_signature, self.chain.get_block(0), self.chain.utxo_set
+        )
+        peer_mempool = SimpleNamespace(get_all=AsyncMock(return_value=()), remove=AsyncMock())
+        peer_validator = Validator(peer_chain, peer_mempool)
+
+        await self.validator.accept_transaction(self.tx)
+        mined_block = await Miner().mine_next_block(self.validator, self.address)
+        payload = mined_block.to_bytes()
+        received_block = Block.from_bytes(payload)
+
+        self.assertEqual(received_block.to_bytes(), payload)
+        self.assertEqual(received_block.transactions, mined_block.transactions)
+        results = await gather(
+            peer_validator.accept_block(received_block),
+            peer_validator.accept_block(Block.from_bytes(payload)),
+        )
+        self.assertCountEqual(results, [True, False])
+        self.assertEqual(peer_chain.tip.block_hash, mined_block.block_hash)
+        self.assertEqual(peer_chain.utxo_set.outputs, self.chain.utxo_set.outputs)
+        peer_mempool.remove.assert_awaited_once_with(self.tx.tx_id)
+
+    async def test_peer_rejects_bad_proof_without_updating_state(self):
+        genesis = GenesisBlock(8)
+        chain = Blockchain(self.chain.verify_signature, genesis, self.chain.utxo_set)
+        validator = Validator(chain, self.pool)
+        reward = Transaction((), (TxOutput(self.address, chain.block_reward),), 1)
+        transactions = (reward, self.tx)
+        block = Block(
+            BlockHeader(1, genesis.block_hash.hex(), calculate_merkle_root(transactions), 1, 8, 0),
+            transactions,
+        )
+        while block.has_valid_proof():
+            block.header.nonce += 1
+
+        with self.assertRaisesRegex(ValueError, "Proof of Work"):
+            await validator.accept_block(Block.from_bytes(block.to_bytes()))
+        self.assertIs(chain.tip, genesis)
+        self.assertEqual(chain.utxo_set.outputs, self.chain.utxo_set.outputs)
+        self.pool.remove.assert_not_awaited()
+
+    async def test_block_decoder_rejects_invalid_fields(self):
+        await self.validator.accept_transaction(self.tx)
+        block = await Miner().mine_next_block(self.validator, self.address)
+        data = json.loads(block.to_bytes())
+
+        for field, value in (("nonce", True), ("difficulty_bits", "0"), ("tx_root", "0" * 64)):
+            with self.subTest(field=field):
+                header = {**data["header"], field: value}
+                with self.assertRaises(ValueError):
+                    Block.from_bytes(json.dumps({**data, "header": header}).encode())
+
+        data["transactions"][1]["inputs"][0]["signature"] = "not-hex"
+        with self.assertRaisesRegex(ValueError, "hex"):
+            Block.from_bytes(json.dumps(data).encode())
