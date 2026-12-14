@@ -1,3 +1,4 @@
+from asyncio import to_thread
 from time import time
 
 from .block import Block, BlockHeader, calculate_merkle_root
@@ -38,11 +39,7 @@ class Miner:
             nonce=0,
         )
         block = Block(header, transactions)
-        self.mine(block)
-        chain.add_block(block)
-
-        # Удаляем переводы из мемпула только после принятия блока.
-        for transaction in regular_transactions:
-            await validator.mempool.remove(transaction.tx_id)
-        await validator.revalidate_mempool()
+        await to_thread(self.mine, block)
+        if not await validator.accept_block(block):
+            raise ValueError("Найденный блок уже принят")
         return block
