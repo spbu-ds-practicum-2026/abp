@@ -1,45 +1,118 @@
-from .block import Block, BlockHeader, GenesisBlock, calculate_merkle_root
-from .transaction import Transaction, TxOutput, UTXOSet, VerifySignature
+from dataclasses import dataclass
+
+from .block import Block, calculate_merkle_root
+from .core_types import TXID
+from .transaction import TxOutput, UTXOSet, VerifySignature
 
 BLOCK_REWARD = 50
 
+type Outpoint = tuple[TXID, int]
+type BlockUndo = tuple[dict[Outpoint, TxOutput], ...]
 
-class Blockchain:
-    def __init__(
-        self,
-        verify_signature: VerifySignature,
-        genesis_block: Block | None = None,
-        initial_utxos: UTXOSet | None = None,
-    ) -> None:
-        genesis = genesis_block if genesis_block is not None else GenesisBlock()
-        if genesis.header.height != 0:
-            raise ValueError("Genesis-блок должен иметь высоту 0")
-        if genesis.header.prev_hash != "0" * 64:
-            raise ValueError("У genesis-блока не должно быть предыдущего хеша")
 
-        self.blocks: list[Block] = [genesis]
-        self.verify_signature = verify_signature
+@dataclass(frozen=True)
+class ChainState:
+    """Вершина и UTXO из одного зафиксированного снимка узла."""
 
-        self.utxo_set = UTXOSet()
-        if initial_utxos is not None:
-            self.utxo_set.outputs = initial_utxos.outputs.copy()
+    tip: Block
+    utxos: UTXOSet
+
+
+@dataclass(frozen=True)
+class DetachedBlock:
+    block: Block
+    undo: BlockUndo
+
+
+@dataclass(frozen=True)
+class Fork:
+    ancestor: Block
+    detached: tuple[DetachedBlock, ...]  # От текущей вершины к предку.
+    attached: tuple[Block, ...]  # После предка до родителя кандидата включительно.
+
+
+@dataclass(frozen=True)
+class ChainUpdate:
+    expected_tip: str
+    detached: tuple[Block, ...]
+    attached: tuple[Block, ...]  # От предка к новой вершине включительно.
+    utxos: UTXOSet
+    undo_by_hash: dict[str, BlockUndo]
 
     @property
     def tip(self) -> Block:
-        return self.blocks[-1]
+        return self.attached[-1]
+
+
+class UnknownParentError(ValueError):
+    def __init__(self, parent_hash: str) -> None:
+        self.parent_hash = parent_hash
+        super().__init__(f"Родитель блока неизвестен: {parent_hash}")
+
+
+class Blockchain:
+    def __init__(self, verify_signature: VerifySignature) -> None:
+        self.verify_signature = verify_signature
 
     @property
     def block_reward(self) -> int:
         return BLOCK_REWARD
 
-    def add_block(self, block: Block) -> None:
+    def prepare_block(
+        self, block: Block, state: ChainState, *, fork: Fork | None = None
+    ) -> ChainUpdate | None:
+        """Проверить блок на переданном снимке. Корректная боковая ветвь возвращает None.
+
+        Узел передаёт найденного общего предка, блоки и undo-записи, а результат
+        применяет только при совпадении зафиксированной вершины с expected_tip.
+        """
+        height = block.header.height
+        if type(height) is not int or height <= 0:
+            raise ValueError("Высота нового блока должна быть положительным целым числом")
+
+        ancestor = state.tip if fork is None else fork.ancestor
+        detached = () if fork is None else fork.detached
+        attached = (block,) if fork is None else (*fork.attached, block)
+        parent = ancestor if len(attached) == 1 else attached[-2]
+        if block.header.prev_hash != parent.block_hash.hex():
+            raise UnknownParentError(block.header.prev_hash)
+
+        staged = UTXOSet()
+        staged.outputs = state.utxos.outputs.copy()
+        expected = state.tip.block_hash.hex()
+        for entry in detached:
+            previous = entry.block
+            if previous.header.height <= 0 or previous.block_hash.hex() != expected:
+                raise ValueError("Откатываемые блоки должны идти от текущей вершины к предку")
+            self._rollback_block(previous, entry.undo, staged)
+            expected = previous.header.prev_hash
+        if ancestor.block_hash.hex() != expected:
+            raise ValueError("Откатываемая ветвь не заканчивается у указанного предка")
+
+        undo_by_hash: dict[str, BlockUndo] = {}
+        previous = ancestor
+        for current in attached:
+            undo_by_hash[current.block_hash.hex()] = self._apply_block(current, previous, staged)
+            previous = current
+
+        if height <= state.tip.header.height:
+            return None
+        return ChainUpdate(
+            state.tip.block_hash.hex(),
+            tuple(entry.block for entry in detached),
+            attached,
+            staged,
+            undo_by_hash,
+        )
+
+    def _apply_block(self, block: Block, parent: Block, utxos: UTXOSet) -> BlockUndo:
         header = block.header
-        previous_header = self.tip.header
+        previous_header = parent.header
 
         if header.height != previous_header.height + 1:
             raise ValueError("Высота блока должна быть на единицу больше предыдущей")
-        if header.prev_hash != self.tip.block_hash.hex():
-            raise ValueError("Блок ссылается не на текущую вершину цепочки")
+        if header.prev_hash != parent.block_hash.hex():
+            raise ValueError("Блок ссылается не на переданного родителя")
         if header.difficulty_bits != previous_header.difficulty_bits:
             raise ValueError("Сложность блока не совпадает со сложностью цепочки")
         if header.timestamp < previous_header.timestamp:
@@ -48,6 +121,8 @@ class Blockchain:
             raise ValueError("Корень Меркла не совпадает со списком транзакций")
         if not block.has_valid_proof():
             raise ValueError("Блок не прошёл Proof of Work")
+        if len({transaction.tx_id for transaction in block.transactions}) != len(block.transactions):
+            raise ValueError("В блоке повторяющийся txId")
 
         # Coinbase обязана быть первой и единственной в блоке.
         if not block.transactions or not block.transactions[0].is_coinbase:
@@ -71,51 +146,24 @@ class Blockchain:
         ):
             raise ValueError("Адрес майнера должен быть SHA-256 в нижнем hex-регистре")
 
-        # Все изменения сначала делаем на копии. Ошибка в любом переводе
-        # не должна оставить в настоящем UTXO частичные изменения или награду.
-        updated_utxos = UTXOSet()
-        updated_utxos.outputs = self.utxo_set.outputs.copy()
+        spent_by_transaction = []
         for transaction in block.transactions[1:]:
-            updated_utxos.apply(transaction, self.verify_signature)
+            outpoints = [(entry.previous_tx_id, entry.output_index) for entry in transaction.inputs]
+            spent = {key: utxos.outputs[key] for key in outpoints if key in utxos.outputs}
+            utxos.apply(transaction, self.verify_signature)
+            spent_by_transaction.append(spent)
 
         # Награда появляется после обычных переводов: потратить её можно
         # начиная со следующего блока, но не внутри блока, который её создал.
-        updated_utxos.add(coinbase.tx_id, 0, reward)
+        utxos.add(coinbase.tx_id, 0, reward)
+        return tuple(spent_by_transaction)
 
-        self.blocks.append(block)
-        self.utxo_set = updated_utxos
-
-    def get_block(self, height: int) -> Block:
-        """Вернуть блок по высоте."""
-        if type(height) is not int or not 0 <= height < len(self.blocks):
-            raise IndexError("Блока с такой высотой нет в цепочке")
-        return self.blocks[height]
-
-
-if __name__ == "__main__":
-    # Сложность 0 нужна только для быстрого локального примера.
-    genesis = GenesisBlock(difficulty_bits=0)
-    blockchain = Blockchain(
-        verify_signature=lambda public_key, message, signature: True,
-        genesis_block=genesis,
-    )
-
-    # Даже блок без пользовательских переводов содержит награду майнеру.
-    transactions = (
-        Transaction((), (TxOutput("0" * 64, blockchain.block_reward),), coinbase_height=1),
-    )
-    next_block = Block(
-        header=BlockHeader(
-            height=1,
-            prev_hash=genesis.block_hash.hex(),
-            tx_root=calculate_merkle_root(transactions),
-            timestamp=1,
-            difficulty_bits=0,
-            nonce=0,
-        ),
-        transactions=transactions,
-    )
-
-    blockchain.add_block(next_block)
-    print("Высота вершины:", blockchain.tip.header.height)
-    print("Хеш вершины:", blockchain.tip.block_hash.hex())
+    @staticmethod
+    def _rollback_block(block: Block, undo: BlockUndo, utxos: UTXOSet) -> None:
+        # Награда применяется последней и откатывается первой.
+        utxos.spend(block.transactions[0].tx_id, 0)
+        for transaction, spent in reversed(tuple(zip(block.transactions[1:], undo, strict=True))):
+            for index in range(len(transaction.outputs)):
+                utxos.spend(transaction.tx_id, index)
+            for (tx_id, index), output in spent.items():
+                utxos.add(tx_id, index, output)

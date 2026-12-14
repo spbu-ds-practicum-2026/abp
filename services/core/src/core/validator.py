@@ -1,73 +1,86 @@
-from __future__ import annotations
-
-from asyncio import Lock
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field
 
 from .block import Block
-from .blockchain import Blockchain
+from .blockchain import Blockchain, ChainState, ChainUpdate, Fork
+from .core_types import TXID
 from .transaction import Transaction, UTXOSet
 
-if TYPE_CHECKING:
-    # Для аннотации типа не нужно загружать SQLAlchemy при импорте ядра.
-    from node.storage.mempool import Mempool
+
+@dataclass(frozen=True)
+class MempoolSnapshot:
+    transactions: tuple[Transaction, ...] = ()
+    rejected: dict[TXID, str] = field(default_factory=dict)
 
 
 class Validator:
-    def __init__(self, blockchain: Blockchain, mempool: Mempool) -> None:
+    def __init__(self, blockchain: Blockchain) -> None:
         self.blockchain = blockchain
-        self.mempool = mempool
-        self._lock = Lock()
 
-    async def accept_block(self, block: Block) -> bool:
-        """Принять блок от майнера или пира. Известный блок возвращает False."""
-        async with self._lock:
-            height = block.header.height
-            if type(height) is int and 0 <= height <= self.blockchain.tip.header.height:
-                if self.blockchain.get_block(height).block_hash == block.block_hash:
-                    return False
+    def prepare_block(
+        self, block: Block, state: ChainState, *, fork: Fork | None = None
+    ) -> ChainUpdate | None:
+        """Проверить полученный блок и подготовить смену вершины для узла."""
+        return self.blockchain.prepare_block(block, state, fork=fork)
 
-            self.blockchain.add_block(block)
-            for transaction in block.transactions[1:]:
-                await self.mempool.remove(transaction.tx_id)
-            await self._revalidate_mempool()
-            return True
+    def prepare_mempool(self, update: ChainUpdate, current: MempoolSnapshot) -> MempoolSnapshot:
+        """Пересчитать мемпул. Узел публикует результат после фиксации цепочки."""
+        confirmed = {tx.tx_id for block in update.attached for tx in block.transactions}
+        candidates = {tx.tx_id: tx for tx in current.transactions if tx.tx_id not in confirmed}
+        for block in reversed(update.detached):
+            for tx in block.transactions[1:]:
+                if tx.tx_id not in confirmed:
+                    candidates.setdefault(tx.tx_id, tx)
+        rejected = {
+            tx_id: reason for tx_id, reason in current.rejected.items() if tx_id not in confirmed
+        }
+        snapshot, _ = self._revalidate(update.utxos, candidates, rejected)
+        return snapshot
 
-    async def revalidate_mempool(self) -> UTXOSet:
-        """Удалить недействительные tx и вернуть копию UTXO с учётом мемпула."""
-        async with self._lock:
-            return await self._revalidate_mempool()
+    def revalidate_mempool(
+        self, utxos: UTXOSet, current: MempoolSnapshot
+    ) -> tuple[MempoolSnapshot, UTXOSet]:
+        """Вернуть обновлённый мемпул и UTXO с применёнными ожидающими транзакциями."""
+        candidates = {tx.tx_id: tx for tx in current.transactions}
+        return self._revalidate(utxos, candidates, current.rejected.copy())
 
-    async def _revalidate_mempool(self) -> UTXOSet:
-        # Проверяем на копии, чтобы сохранить выходы в основной цепочке.
-        staged_utxos = UTXOSet()
-        staged_utxos.outputs = self.blockchain.utxo_set.outputs.copy()
+    def _revalidate(
+        self, utxos: UTXOSet, remaining: dict[TXID, Transaction], rejected: dict[TXID, str]
+    ) -> tuple[MempoolSnapshot, UTXOSet]:
+        staged = UTXOSet()
+        staged.outputs = utxos.outputs.copy()
+        accepted = []
+        while remaining:
+            before = len(remaining)
+            for tx_id, tx in tuple(remaining.items()):
+                if any(
+                    entry.previous_tx_id in remaining
+                    and (entry.previous_tx_id, entry.output_index) not in staged.outputs
+                    for entry in tx.inputs
+                ):
+                    continue
+                del remaining[tx_id]
+                try:
+                    staged.apply(tx, self.blockchain.verify_signature)
+                except ValueError as error:
+                    rejected[tx_id] = str(error)
+                else:
+                    rejected.pop(tx_id, None)
+                    accepted.append(tx)
+            if len(remaining) == before:
+                rejected.update(dict.fromkeys(remaining, "Не удалось разрешить зависимости транзакции"))
+                break
+        return MempoolSnapshot(tuple(accepted), rejected), staged
 
-        # Родительская транзакция уже в мемпуле к моменту приёма зависимой.
-        for entry in await self.mempool.get_all():
-            transaction = entry.transaction
-            try:
-                staged_utxos.apply(transaction, self.blockchain.verify_signature)
-            except ValueError:
-                await self.mempool.remove(transaction.tx_id)
-
-        return staged_utxos
-
-    async def accept_transaction(self, transaction: Transaction) -> bool:
-        """Добавить проверенную tx; дубликат — False, неверная tx — ValueError."""
-        # Награду создаёт майнер при сборке блока, клиент не отправляет её в мемпул.
+    def accept_transaction(
+        self, transaction: Transaction, utxos: UTXOSet, current: MempoolSnapshot
+    ) -> tuple[bool, MempoolSnapshot]:
+        """Проверить транзакцию и вернуть новый снимок мемпула. Дубликат даёт False."""
         if transaction.is_coinbase:
             raise ValueError("Coinbase нельзя отправлять в мемпул")
-        async with self._lock:
-            staged_utxos = await self._revalidate_mempool()
-            if await self.mempool.get(transaction.tx_id) is not None:
-                return False
-
-            staged_utxos.apply(transaction, self.blockchain.verify_signature)
-            await self.mempool.add(transaction)
-            return True
-
-    async def get_valid_transactions(self) -> tuple[Transaction, ...]:
-        """Вернуть актуальные транзакции мемпула для сборки блока."""
-        async with self._lock:
-            await self._revalidate_mempool()
-            return tuple(entry.transaction for entry in await self.mempool.get_all())
+        snapshot, staged = self.revalidate_mempool(utxos, current)
+        if any(tx.tx_id == transaction.tx_id for tx in snapshot.transactions):
+            return False, snapshot
+        staged.apply(transaction, self.blockchain.verify_signature)
+        rejected = snapshot.rejected.copy()
+        rejected.pop(transaction.tx_id, None)
+        return True, MempoolSnapshot((*snapshot.transactions, transaction), rejected)
