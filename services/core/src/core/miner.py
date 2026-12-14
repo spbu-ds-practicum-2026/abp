@@ -1,8 +1,9 @@
+from asyncio import to_thread
 from time import time
 
 from .block import Block, BlockHeader, calculate_merkle_root
+from .blockchain import BLOCK_REWARD
 from .transaction import Transaction, TxOutput
-from .validator import Validator
 
 
 class Miner:
@@ -16,15 +17,15 @@ class Miner:
             block.header.nonce += 1
         return True
 
-    async def mine_next_block(self, validator: Validator, miner_address: str) -> Block:
-        chain = validator.blockchain
-        parent = chain.tip
-        regular_transactions = await validator.get_valid_transactions()
+    async def mine_next_block(
+        self, parent: Block, regular_transactions: tuple[Transaction, ...], miner_address: str
+    ) -> Block:
+        """Добыть кандидат поверх переданного родителя. Приём запускает узел."""
         # Coinbase создаётся здесь, а не берётся из мемпула. Входов нет:
         # это новые монеты за работу майнера, а не перевод с чужого адреса.
         coinbase = Transaction(
             inputs=(),
-            outputs=(TxOutput(miner_address, chain.block_reward),),
+            outputs=(TxOutput(miner_address, BLOCK_REWARD),),
             coinbase_height=parent.header.height + 1,
         )
         # Награда тоже входит в дерево Меркла и защищена Proof of Work блока.
@@ -38,11 +39,5 @@ class Miner:
             nonce=0,
         )
         block = Block(header, transactions)
-        self.mine(block)
-        chain.add_block(block)
-
-        # Удаляем переводы из мемпула только после принятия блока.
-        for transaction in regular_transactions:
-            await validator.mempool.remove(transaction.tx_id)
-        await validator.revalidate_mempool()
+        await to_thread(self.mine, block)
         return block
