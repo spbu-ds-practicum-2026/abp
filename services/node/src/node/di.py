@@ -5,10 +5,12 @@ from pathlib import Path
 from dishka import Provider, Scope, provide
 from shard.service import shard_server
 
+from node.allocation import AllocationConfig
 from node.config import NodeConfig
 from node.grpc.mining_service import MiningService
 from node.grpc.service import NodeService
-from node.storage.blocks import AllocationConfig, BlockStorage
+from node.p2p.service import P2PService
+from node.storage.blocks import BlockStorage
 from node.store import NodeStore
 
 
@@ -22,10 +24,10 @@ class NodeProvider(Provider):
         config = self._config
         node_database = Path(config.database_path)
         async with AsyncExitStack() as stack:
-            allocation = None
+            allocation = config.allocation
             if config.allocation_file is not None:
                 allocation = AllocationConfig.from_file(config.allocation_file)
-            elif config.local_shard_port:
+            elif allocation is None and config.local_shard_port:
                 endpoint = f"127.0.0.1:{config.local_shard_port}"
                 shard_database = node_database.with_name(f"{node_database.stem}-shard.db")
                 await stack.enter_async_context(shard_server(shard_database, endpoint))
@@ -39,6 +41,23 @@ class NodeProvider(Provider):
         store = NodeStore(block_storage)
         await store.initialize(self._config.genesis_difficulty_bits, self._config.genesis_file)
         return store
+
+    @provide(scope=Scope.APP)
+    async def p2p_service(self, store: NodeStore) -> AsyncIterator[P2PService]:
+        config = self._config
+        service = P2PService(
+            store,
+            config.p2p_host,
+            config.p2p_port,
+            config.advertised_peer,
+            config.seed_peers,
+            interval=config.p2p_interval,
+        )
+        await service.start()
+        try:
+            yield service
+        finally:
+            await service.close()
 
     grpc_service = provide(NodeService, scope=Scope.APP)
     mining_service = provide(MiningService, scope=Scope.APP)

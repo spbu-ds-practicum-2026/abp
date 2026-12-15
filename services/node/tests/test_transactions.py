@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import grpc
+from adaptix.load_error import LoadError
 from core.block import Block, BlockHeader, calculate_merkle_root
 from core.transaction import Transaction, TxOutput
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -95,6 +96,22 @@ class TransactionsTest(unittest.IsolatedAsyncioTestCase):
             0,
         )
         return Block(header, transactions)
+
+    async def test_genesis_json_rejects_invalid_addresses_and_amounts(self) -> None:
+        path = Path(self.directory.name) / "invalid-genesis.json"
+        async with self._node(self.config) as (store, _):
+            for allocations in (
+                {"AB" * 32: 100},
+                {self.sender: "100"},
+                {self.sender: True},
+                {self.sender: 0},
+                {self.sender: 1 << 64},
+                [],
+            ):
+                path.write_text(json.dumps(allocations), encoding="utf-8")
+                with self.subTest(allocations=allocations), self.assertRaises(LoadError):
+                    await store.initialize(0, str(path))
+            self.assertEqual(await store.get_balance(bytes.fromhex(self.sender)), (100, 0))
 
     async def test_rpc_transaction_survives_restart_and_is_confirmed(self) -> None:
         async with self._node(self.config) as (store, stub):

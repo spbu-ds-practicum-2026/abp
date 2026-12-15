@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -10,11 +11,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 import grpc
+from adaptix.load_error import LoadError
 from core.block import Block, BlockHeader, GenesisBlock, calculate_merkle_root
 from core.blockchain import Blockchain, ChainState
 from core.signatures import verify_ed25519
 from core.transaction import Transaction, TxInput, TxOutput, UTXOSet
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from dature.errors import DatureConfigError
+from node.config import load_config
 from node.storage.blocks import AllocationConfig, BlockStorage, Placement, Segment
 from shard.generated.pmwallet.storage.v1.shard_pb2 import PutBlockRequest
 from shard.generated.pmwallet.storage.v1.shard_pb2_grpc import ShardServiceStub
@@ -43,6 +47,54 @@ def next_block(
 
 
 class ShardedStorageTests(unittest.IsolatedAsyncioTestCase):
+    def test_node_toml_loads_allocation_and_accepts_environment_overrides(self) -> None:
+        path = self.path / "config.toml"
+        path.write_text(
+            'database_path = "default.db"\n'
+            '[allocation]\nrange_size = 4\nsegment_size = 2\nshard_endpoints = ["shard:5101"]\n',
+            encoding="utf-8",
+        )
+        with patch.dict(os.environ, {"DATABASE_PATH": "override.db"}, clear=True):
+            config = load_config(path)
+        self.assertEqual(config.database_path, "override.db")
+        self.assertEqual(config.allocation, AllocationConfig(4, 2, ("shard:5101",)))
+
+        path.write_text(
+            '[allocation]\nrange_size = 5\nsegment_size = 2\nshard_endpoints = ["shard:5101"]\n',
+            encoding="utf-8",
+        )
+        with patch.dict(os.environ, {}, clear=True), self.assertRaises(DatureConfigError):
+            load_config(path)
+
+    def test_allocation_json_rejects_invalid_types_and_policy(self) -> None:
+        path = self.path / "allocation.json"
+        valid = {"range_size": 4, "segment_size": 2, "shard_endpoints": ["a"]}
+        for override in (
+            {"range_size": "4"},
+            {"segment_size": 3},
+            {"shard_endpoints": ["a", "a"]},
+            {"shard_endpoints": [" "]},
+        ):
+            path.write_text(json.dumps(valid | override))
+            with self.subTest(override=override), self.assertRaises(DatureConfigError):
+                AllocationConfig.from_file(path)
+
+    def test_placement_loads_legacy_json_array(self) -> None:
+        path = self.path / "placement.json"
+        segment = {
+            "height_from": 0,
+            "height_to": 2,
+            "range_from": 0,
+            "range_to": 4,
+            "grpc_endpoint": "shard:5101",
+        }
+        path.write_text(json.dumps([segment]))
+        self.assertEqual(Placement.from_file(path).endpoint_at(0), "shard:5101")
+        for override in ({"height_from": "0"}, {"unknown": 0}):
+            path.write_text(json.dumps([segment | override]))
+            with self.subTest(override=override), self.assertRaises(LoadError):
+                Placement.from_file(path)
+
     async def test_genesis_allocations_are_committed_and_decoded(self) -> None:
         initial = UTXOSet()
         initial.add("12" * 32, 0, TxOutput("ab" * 32, 100))

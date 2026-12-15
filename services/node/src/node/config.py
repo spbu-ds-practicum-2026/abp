@@ -1,10 +1,24 @@
+import os
 import sys
 from dataclasses import dataclass, field
-from typing import Literal
+from math import isfinite
+from pathlib import Path
+from typing import Annotated, Literal
 
 import dature
+from dature import V
+
+from node.allocation import AllocationConfig, load_file_int
+from node.p2p.address import MAX_PEERS, PeerAddress
 
 type LogLevel = Literal["debug", "info", "warning", "error", "critical"]
+Port = Annotated[int, (V >= 0) & (V <= 65535)]
+NonBlank = Annotated[str, V.matches(r"\S")]
+OptionalPath = Annotated[
+    str | None,
+    V.check(lambda path: path is None or bool(path.strip()), error_message="Path cannot be blank"),
+]
+PositiveFinite = Annotated[float, (V > 0) & V.check(isfinite, error_message="Must be finite")]
 
 
 @dataclass
@@ -18,22 +32,57 @@ class LogConfig:
 
 @dataclass
 class NodeConfig:
-    http_host: str = "0.0.0.0"
-    http_port: int = 8000
-    grpc_host: str = "0.0.0.0"
-    grpc_port: int = 5051
-    database_path: str = "database.db"
-    allocation_file: str | None = None
-    local_shard_port: int = 5101
-    genesis_file: str | None = None
-    genesis_difficulty_bits: int = 20
-    mining_host: str = "127.0.0.1"
-    mining_port: int = 5052
+    http_host: NonBlank = "0.0.0.0"
+    http_port: Port = 8000
+    grpc_host: NonBlank = "0.0.0.0"
+    grpc_port: Port = 5051
+    database_path: NonBlank = "database.db"
+    allocation: AllocationConfig | None = None
+    allocation_file: OptionalPath = None
+    local_shard_port: Port = 5101
+    genesis_file: OptionalPath = None
+    genesis_difficulty_bits: Annotated[int, (V >= 0) & (V <= 256)] = 20
+    mining_host: NonBlank = "127.0.0.1"
+    mining_port: Port = 5052
+    p2p_host: NonBlank = "0.0.0.0"
+    p2p_port: Port = 0
+    p2p_advertise: str = ""
+    p2p_seeds: str = ""
+    p2p_interval: PositiveFinite = 5.0
     log: LogConfig = field(default_factory=LogConfig)
+    advertised_peer: PeerAddress | None = field(init=False, default=None)
+    seed_peers: frozenset[PeerAddress] = field(init=False, default_factory=frozenset)
+
+    def __post_init__(self) -> None:
+        if self.p2p_port == 0:
+            return
+        if not self.p2p_advertise.strip():
+            raise ValueError("P2P_ADVERTISE is required when P2P is enabled")
+        try:
+            self.advertised_peer = PeerAddress.parse(self.p2p_advertise, self.p2p_port)
+        except ValueError as error:
+            raise ValueError(f"Invalid P2P_ADVERTISE: {error}") from error
+        try:
+            seeds = {
+                PeerAddress.parse(seed, self.p2p_port)
+                for seed in self.p2p_seeds.split(",")
+                if seed.strip()
+            }
+        except ValueError as error:
+            raise ValueError(f"Invalid P2P_SEEDS: {error}") from error
+        seeds.discard(self.advertised_peer)
+        if len(seeds) > MAX_PEERS:
+            raise ValueError(f"P2P_SEEDS can contain at most {MAX_PEERS} distinct peers")
+        self.seed_peers = frozenset(seeds)
 
 
-def load_config() -> NodeConfig:
-    return dature.load(dature.EnvSource(), schema=NodeConfig)
+def load_config(path: str | Path | None = None) -> NodeConfig:
+    file = path or os.getenv("PMWALLET_CONFIG_FILE")
+    env = dature.EnvSource()
+    if not file:
+        return dature.load(env, schema=NodeConfig)
+    source = dature.Toml10Source(file=file, type_loaders={int: load_file_int}, strict=True)
+    return dature.load(source, env, schema=NodeConfig, strategy="last_wins")
 
 
 config = load_config()

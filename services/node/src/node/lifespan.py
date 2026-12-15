@@ -10,6 +10,7 @@ from node.di import NodeProvider
 from node.grpc.mining_service import MiningService
 from node.grpc.server import NodeGrpcServer
 from node.grpc.service import NodeService
+from node.p2p.service import P2PService
 
 grpc_log = structlog.get_logger("node.grpc")
 node_log = structlog.get_logger("node")
@@ -37,6 +38,9 @@ async def node_lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 grpc_log.info(
                     "Mining API listening", address=f"{config.mining_host}:{config.mining_port}"
                 )
+                if config.p2p_port:
+                    await container.get(P2PService)
+                    node_log.info("P2P listening", address=f"{config.p2p_host}:{config.p2p_port}")
                 yield
         finally:
             node_log.info("node stopping")

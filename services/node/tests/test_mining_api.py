@@ -4,6 +4,7 @@ import socket
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -81,7 +82,7 @@ class MiningApiTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(grpc.aio.AioRpcError) as error:
             await self.stub.submit_mined_block(SubmitMinedBlockRequest(bad.to_bytes()))
         self.assertEqual(error.exception.code(), grpc.StatusCode.INVALID_ARGUMENT)
-        with sqlite3.connect(self.config.database_path) as db:
+        with closing(sqlite3.connect(self.config.database_path)) as db:
             self.assertIsNone(
                 db.execute(
                     "SELECT 1 FROM block_index WHERE block_hash = ?", (bad.block_hash,)

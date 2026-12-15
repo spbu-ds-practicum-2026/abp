@@ -5,6 +5,7 @@ description = "PMWallet block storage service"
 requires-python = ">=3.14"
 dependencies = [
     "aiosqlite>=0.21.0",
+    "dature[toml]>=1.6.4",
     "grpcio>=1.85.3",
     "protobuf>=7.35.1,<8",
     "sqlalchemy[asyncio]>=2.0.37",
