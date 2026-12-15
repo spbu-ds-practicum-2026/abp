@@ -12,6 +12,7 @@ from core.errors import InsufficientFundsError, InvalidAddressError, InvalidTran
 from core.signatures import verify_ed25519
 from core.transaction import Transaction, TxInput, TxOutput, UTXOSet
 from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from node.mining_limits import MAX_MEMPOOL_TRANSACTION_BYTES
@@ -24,6 +25,7 @@ from node.storage.canonical import (
     utxos,
 )
 from node.storage.mempool import Mempool, rejected_transactions
+from node.storage.peers import PeerAddress, known_peers
 
 MAX_UINT64 = (1 << 64) - 1
 
@@ -276,6 +278,19 @@ class NodeStore:
                 select(canonical_blocks.c.block_hash).order_by(canonical_blocks.c.height)
             )
             return tuple(rows)
+
+    async def get_known_peers(self) -> tuple[PeerAddress, ...]:
+        async with self._transaction() as db:
+            rows = await db.execute(select(known_peers).order_by(known_peers.c.host, known_peers.c.port))
+            return tuple(PeerAddress(**row) for row in rows.mappings())
+
+    async def remember_peer(self, peer: PeerAddress) -> None:
+        async with self._transaction(write=True) as db:
+            await db.execute(
+                insert(known_peers)
+                .values(host=peer.host, port=peer.port)
+                .on_conflict_do_nothing()
+            )
 
     async def read_block(self, block_hash: bytes) -> Block | None:
         payload = await self._blocks.read_block(block_hash)
