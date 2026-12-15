@@ -9,6 +9,7 @@ from sqlalchemy import URL, CheckConstraint, Column, Integer, LargeBinary, MetaD
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from shard.config import load_config
 from shard.generated.pmwallet.storage.v1.shard_pb2 import (
     GetBlockRequest,
     GetBlockResponse,
@@ -127,11 +128,11 @@ async def serve(database: Path, host: str, port: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="SQLite shard for pm-wallet block storage")
-    parser.add_argument("--database", type=Path, required=True)
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, required=True)
-    args = parser.parse_args()
+    parser.add_argument("--database")
+    parser.add_argument("--host")
+    parser.add_argument("--port")
+    config = load_config(parser=parser)
     try:
-        asyncio.run(serve(args.database, args.host, args.port))
+        asyncio.run(serve(Path(config.database), config.host, config.port))
     except KeyboardInterrupt:
         pass

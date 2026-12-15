@@ -1,5 +1,0 @@
-{
-  "range_size": 4096,
-  "segment_size": 1024,
-  "shard_endpoints": ["shard:5101"]
-}

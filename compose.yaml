@@ -1,8 +1,15 @@
+x-p2p-port: &p2p-port "${P2P_PORT:-6001}"
+
 services:
   shard:
     build:
       context: .
       target: shard
+    environment:
+      PMWALLET_CONFIG_FILE: /etc/pmwallet/shard.toml
+    configs:
+      - source: shard-config
+        target: /etc/pmwallet/shard.toml
     volumes:
       - shard-data:/data
     healthcheck:
@@ -10,7 +17,9 @@ services:
         - CMD
         - python
         - -c
-        - "import grpc; grpc.channel_ready_future(grpc.insecure_channel('127.0.0.1:5101')).result(timeout=2)"
+        - >-
+          import grpc; from shard.config import load_config;
+          grpc.channel_ready_future(grpc.insecure_channel(f'127.0.0.1:{load_config().port}')).result(timeout=2)
       interval: 5s
       timeout: 3s
       retries: 5
@@ -23,20 +32,21 @@ services:
       shard:
         condition: service_healthy
     environment:
-      ALLOCATION_FILE: /etc/pmwallet/allocation.json
-      LOCAL_SHARD_PORT: "0"
-      MINING_HOST: 0.0.0.0
-      P2P_HOST: 0.0.0.0
-      P2P_PORT: ${P2P_PORT:-6001}
-      P2P_ADVERTISE: ${P2P_ADVERTISE:-node:${P2P_PORT:-6001}}
+      PMWALLET_CONFIG_FILE: /etc/pmwallet/node.toml
+      P2P_PORT: *p2p-port
+      P2P_ADVERTISE: ${P2P_ADVERTISE-node}
       P2P_SEEDS: ${P2P_SEEDS:-}
+      P2P_INTERVAL: ${P2P_INTERVAL:-5}
     configs:
-      - source: shard-allocation
-        target: /etc/pmwallet/allocation.json
+      - source: node-config
+        target: /etc/pmwallet/node.toml
     ports:
       - "127.0.0.1:8000:8000"
       - "127.0.0.1:5051:5051"
-      - "${P2P_PUBLISH_BIND:-127.0.0.1}:${P2P_PORT:-6001}:${P2P_PORT:-6001}"
+      - target: *p2p-port
+        published: *p2p-port
+        host_ip: ${P2P_PUBLISH_BIND:-127.0.0.1}
+        protocol: tcp
     volumes:
       - node-state:/data
     healthcheck:
@@ -48,6 +58,9 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+    labels:
+      traefik.http.services.pmwallet-node-tyhlmg-12-web.loadbalancer.server.scheme: h2c
+      traefik.http.services.pmwallet-node-tyhlmg-12-websecure.loadbalancer.server.scheme: h2c
 
   miner:
     profiles: [mining]
@@ -66,5 +79,7 @@ volumes:
   shard-data:
 
 configs:
-  shard-allocation:
-    file: services/node/allocation.compose.json
+  node-config:
+    file: services/node/config.toml
+  shard-config:
+    file: services/shard/config.toml

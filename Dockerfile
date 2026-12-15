@@ -82,11 +82,10 @@ FROM runtime AS shard
 COPY --from=install-shard /opt/venv /opt/venv
 STOPSIGNAL SIGINT
 EXPOSE 5101
-CMD ["python", "-m", "shard", "--host", "0.0.0.0", "--port", "5101", "--database", "/data/blocks.db"]
+CMD ["python", "-m", "shard"]
 
 FROM runtime AS node
 COPY --from=install-node /opt/venv /opt/venv
-ENV DATABASE_PATH=/data/database.db
 EXPOSE 8000 5051 5052
 CMD ["python", "-m", "node"]
 

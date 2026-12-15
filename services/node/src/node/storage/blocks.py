@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import grpc
+from adaptix import ExtraForbid, Retort, name_mapping
 from core.block import Block
 from shard.generated.pmwallet.storage.v1.shard_pb2 import GetBlockRequest, PutBlockRequest
 from shard.generated.pmwallet.storage.v1.shard_pb2_grpc import ShardServiceStub
@@ -29,6 +30,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from node.allocation import AllocationConfig
 from node.storage.canonical import CANONICAL_TABLES, CanonicalState
 from node.storage.db import Base, sqlite_engine
 from node.storage.peers import known_peers
@@ -131,35 +133,7 @@ class Segment:
     grpc_endpoint: str
 
 
-@dataclass(frozen=True)
-class AllocationConfig:
-    range_size: int
-    segment_size: int
-    shard_endpoints: tuple[str, ...]
-
-    def __post_init__(self) -> None:
-        if (
-            type(self.range_size) is not int
-            or type(self.segment_size) is not int
-            or not 1 <= self.segment_size <= self.range_size <= MAX_HEIGHT
-            or self.range_size % self.segment_size
-        ):
-            raise ValueError("Диапазон должен содержать целое число сегментов")
-        if (
-            not isinstance(self.shard_endpoints, tuple | list)
-            or not self.shard_endpoints
-            or any(
-                not isinstance(endpoint, str) or not endpoint.strip()
-                for endpoint in self.shard_endpoints
-            )
-            or len(set(self.shard_endpoints)) != len(self.shard_endpoints)
-        ):
-            raise ValueError("Нужен непустой упорядоченный список уникальных адресов шардов")
-        object.__setattr__(self, "shard_endpoints", tuple(self.shard_endpoints))
-
-    @classmethod
-    def from_file(cls, path: str | Path) -> AllocationConfig:
-        return cls(**json.loads(Path(path).read_text(encoding="utf-8")))
+_file_retort = Retort(recipe=[name_mapping(Segment, extra_in=ExtraForbid())])
 
 
 def _segment_at(height: int, range_size: int, segment_size: int, endpoint: str) -> Segment:
@@ -208,8 +182,8 @@ class Placement:
 
     @classmethod
     def from_file(cls, path: str | Path) -> Placement:
-        configuration = json.loads(Path(path).read_text(encoding="utf-8"))
-        return cls(Segment(**row) for row in configuration)
+        with Path(path).open(encoding="utf-8") as file:
+            return cls(_file_retort.load(json.load(file), tuple[Segment, ...]))
 
     def endpoint_at(self, height: int) -> str:
         index = bisect_right(self._starts, height) - 1

@@ -1,11 +1,14 @@
+import os
 import sys
 from dataclasses import dataclass, field
 from math import isfinite
+from pathlib import Path
 from typing import Annotated, Literal
 
 import dature
 from dature import V
 
+from node.allocation import AllocationConfig, load_file_int
 from node.p2p.address import MAX_PEERS, PeerAddress
 
 type LogLevel = Literal["debug", "info", "warning", "error", "critical"]
@@ -34,6 +37,7 @@ class NodeConfig:
     grpc_host: NonBlank = "0.0.0.0"
     grpc_port: Port = 5051
     database_path: NonBlank = "database.db"
+    allocation: AllocationConfig | None = None
     allocation_file: OptionalPath = None
     local_shard_port: Port = 5101
     genesis_file: OptionalPath = None
@@ -72,8 +76,13 @@ class NodeConfig:
         self.seed_peers = frozenset(seeds)
 
 
-def load_config() -> NodeConfig:
-    return dature.load(dature.EnvSource(), schema=NodeConfig)
+def load_config(path: str | Path | None = None) -> NodeConfig:
+    file = path or os.getenv("PMWALLET_CONFIG_FILE")
+    env = dature.EnvSource()
+    if not file:
+        return dature.load(env, schema=NodeConfig)
+    source = dature.Toml10Source(file=file, type_loaders={int: load_file_int}, strict=True)
+    return dature.load(source, env, schema=NodeConfig, strategy="last_wins")
 
 
 config = load_config()
