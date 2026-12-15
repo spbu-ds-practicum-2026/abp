@@ -6,6 +6,7 @@ from dishka import Provider, Scope, provide
 from shard.service import shard_server
 
 from node.config import NodeConfig
+from node.grpc.mining_service import MiningService
 from node.grpc.service import NodeService
 from node.storage.blocks import AllocationConfig, BlockStorage
 from node.store import NodeStore
@@ -40,3 +41,4 @@ class NodeProvider(Provider):
         return store
 
     grpc_service = provide(NodeService, scope=Scope.APP)
+    mining_service = provide(MiningService, scope=Scope.APP)

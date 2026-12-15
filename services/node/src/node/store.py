@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 from collections.abc import AsyncIterator
@@ -5,13 +6,15 @@ from contextlib import asynccontextmanager
 from enum import StrEnum, auto
 from pathlib import Path
 
-from core.block import Block, BlockHeader, GenesisBlock
+from core.block import MAX_BLOCK_TRANSACTIONS, Block, BlockHeader, GenesisBlock
+from core.blockchain import Blockchain, ChainState
 from core.errors import InsufficientFundsError, InvalidAddressError, InvalidTransactionError
 from core.signatures import verify_ed25519
 from core.transaction import Transaction, TxInput, TxOutput, UTXOSet
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from node.mining_limits import MAX_MEMPOOL_TRANSACTION_BYTES
 from node.storage.blocks import BlockStorage
 from node.storage.canonical import (
     canonical_blocks,
@@ -49,6 +52,7 @@ async def _tip_height(db: AsyncConnection) -> int:
 class NodeStore:
     def __init__(self, blocks: BlockStorage) -> None:
         self._blocks = blocks
+        self._tip_condition = asyncio.Condition()
 
     @asynccontextmanager
     async def _transaction(self, *, write: bool = False) -> AsyncIterator[AsyncConnection]:
@@ -86,9 +90,38 @@ class NodeStore:
 
     async def append_validated_block(self, block: Block) -> bool:
         await self._blocks.save_validated_block(block)
-        return await self._blocks.canonical.consider_tip(block.block_hash)
+        changed = await self._blocks.canonical.consider_tip(block.block_hash)
+        if changed:
+            async with self._tip_condition:
+                self._tip_condition.notify_all()
+        return changed
+
+    async def submit_mined_block(self, block: Block) -> bool:
+        async with self._transaction() as db:
+            tip_hash = await db.scalar(
+                select(canonical_blocks.c.block_hash).join(
+                    chain_tip, canonical_blocks.c.height == chain_tip.c.height
+                )
+            )
+            outputs = await load_utxos(db)
+        if tip_hash is None:
+            raise RuntimeError("Вершина цепочки не инициализирована")
+        if block.header.prev_hash != tip_hash.hex():
+            return False
+        payload = await self._blocks.read_block(tip_hash)
+        if payload is None:
+            raise RuntimeError("Тело зафиксированной вершины отсутствует")
+        staged = UTXOSet()
+        staged.outputs = outputs
+        Blockchain(verify_ed25519).prepare_block(
+            block, ChainState(Block.from_bytes(payload), staged)
+        )
+        return await self.append_validated_block(block)
 
     async def get_tip_header(self) -> BlockHeader:
+        return (await self.get_tip_block()).header
+
+    async def get_tip_block(self) -> Block:
         async with self._blocks.engine.connect() as db:
             tip = await db.scalar(
                 select(canonical_blocks.c.block_hash).join(
@@ -101,7 +134,18 @@ class NodeStore:
         payload = await self._blocks.read_block(tip)
         if payload is None:
             raise RuntimeError("Тело зафиксированной вершины отсутствует")
-        return Block.from_bytes(payload).header
+        return Block.from_bytes(payload)
+
+    async def wait_for_tip(self, known_hash: bytes, timeout: float = 30) -> bytes:
+        async with self._tip_condition:
+            current = (await self.get_tip_header()).block_hash
+            if current != known_hash:
+                return current
+            try:
+                await asyncio.wait_for(self._tip_condition.wait(), timeout)
+            except TimeoutError:
+                pass
+            return (await self.get_tip_header()).block_hash
 
     async def get_balance(self, address: bytes) -> tuple[int, int]:
         if len(address) != 32:
@@ -167,6 +211,8 @@ class NodeStore:
             pool = Mempool(db)
             if confirmed is not None or await pool.get(tx_id) is not None:
                 return tx_id
+            if len(transaction.to_bytes()) > MAX_MEMPOOL_TRANSACTION_BYTES:
+                raise InvalidTransactionError("Транзакция превышает лимит размера мемпула")
             staged = UTXOSet()
             staged.outputs = await load_utxos(db)
             pending = await pool.get_all()
@@ -217,3 +263,9 @@ class NodeStore:
     async def pending_transactions(self) -> tuple[Transaction, ...]:
         async with self._transaction() as db:
             return tuple(row.transaction for row in await Mempool(db).get_all())
+
+    async def mining_transactions(self) -> tuple[Transaction, ...]:
+        async with self._transaction() as db:
+            return tuple(
+                row.transaction for row in await Mempool(db).get_all(MAX_BLOCK_TRANSACTIONS)
+            )

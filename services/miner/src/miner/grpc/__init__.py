@@ -1,0 +1,1 @@
+"""Generated mining RPC types."""

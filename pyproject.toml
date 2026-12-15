@@ -10,6 +10,7 @@ members = [
     "services/core",
     "services/node",
     "services/shard",
+    "services/miner",
 ]
 
 [dependency-groups]

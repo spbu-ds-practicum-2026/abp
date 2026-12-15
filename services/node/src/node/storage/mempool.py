@@ -49,8 +49,11 @@ class Mempool:
         data = await self._db.scalar(select(mempool.c.transaction).where(mempool.c.tx_id == tx_id))
         return None if data is None else PendingTransaction(tx_id, Transaction.from_dict(data))
 
-    async def get_all(self) -> tuple[PendingTransaction, ...]:
-        rows = await self._db.execute(select(mempool).order_by(literal_column("rowid")))
+    async def get_all(self, limit: int | None = None) -> tuple[PendingTransaction, ...]:
+        query = select(mempool).order_by(literal_column("rowid"))
+        if limit is not None:
+            query = query.limit(limit)
+        rows = await self._db.execute(query)
         return tuple(PendingTransaction(tx_id, Transaction.from_dict(data)) for tx_id, data in rows)
 
     async def add(self, transaction: Transaction) -> PendingTransaction:

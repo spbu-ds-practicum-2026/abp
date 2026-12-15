@@ -1,5 +1,5 @@
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import structlog
 from dishka import make_async_container
@@ -7,6 +7,7 @@ from fastapi import FastAPI
 
 from node.config import config
 from node.di import NodeProvider
+from node.grpc.mining_service import MiningService
 from node.grpc.server import NodeGrpcServer
 from node.grpc.service import NodeService
 
@@ -18,17 +19,24 @@ node_log = structlog.get_logger("node")
 async def node_lifespan(_app: FastAPI) -> AsyncIterator[None]:
     async with make_async_container(NodeProvider(config)) as container:
         grpc_service = await container.get(NodeService)
+        mining_service = await container.get(MiningService)
         grpc_server = NodeGrpcServer([grpc_service])
+        mining_server = NodeGrpcServer([mining_service])
 
         try:
-            await grpc_server.start(config.grpc_host, config.grpc_port)
-        except OSError:
-            grpc_log.exception("Could not start gRPC server")
-            raise SystemExit(1) from None
-
-        try:
-            async with grpc_server:
+            async with AsyncExitStack() as stack:
+                try:
+                    await grpc_server.start(config.grpc_host, config.grpc_port)
+                    await stack.enter_async_context(grpc_server)
+                    await mining_server.start(config.mining_host, config.mining_port)
+                    await stack.enter_async_context(mining_server)
+                except OSError:
+                    grpc_log.exception("Could not start gRPC server")
+                    raise SystemExit(1) from None
                 grpc_log.info("Listening", address=f"{config.grpc_host}:{config.grpc_port}")
+                grpc_log.info(
+                    "Mining API listening", address=f"{config.mining_host}:{config.mining_port}"
+                )
                 yield
         finally:
             node_log.info("node stopping")

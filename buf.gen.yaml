@@ -14,6 +14,20 @@ plugins:
     exclude_types:
       - pmwallet.storage.v1
 
+  - local:
+      - uv
+      - run
+      - --package
+      - miner
+      - --no-sync
+      - protoc-gen-python_betterproto2
+    out: services/miner/src/miner/grpc/generated
+    opt:
+      - server_generation=async
+    exclude_types:
+      - pmwallet.storage.v1
+      - pmwallet.v1
+
 #  - remote: buf.build/community/neoeinstein-prost:v0.5.0
 #    out: services/client/src/client/generated
 #
