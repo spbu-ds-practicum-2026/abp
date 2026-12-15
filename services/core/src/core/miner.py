@@ -1,26 +1,36 @@
 from asyncio import to_thread
 from time import time
+from typing import Protocol
 
 from .block import Block, BlockHeader, calculate_merkle_root
 from .blockchain import BLOCK_REWARD
 from .transaction import Transaction, TxOutput
 
 
+class StopSignal(Protocol):
+    def is_set(self) -> bool: ...
+
+
 class Miner:
-    def mine(self, block: Block) -> bool:
+    def mine(self, block: Block, stop: StopSignal | None = None) -> bool:
         """Подобрать nonce для текущей сложности блока."""
         bits = block.header.difficulty_bits
         if type(bits) is not int or not 0 <= bits <= 256:
             raise ValueError("Сложность должна быть целым числом от 0 до 256")
 
         while not block.has_valid_proof():
+            if stop is not None and block.header.nonce % 1024 == 0 and stop.is_set():
+                return False
             block.header.nonce += 1
         return True
 
-    async def mine_next_block(
-        self, parent: Block, regular_transactions: tuple[Transaction, ...], miner_address: str
+    def build_next_block(
+        self,
+        parent: Block,
+        regular_transactions: tuple[Transaction, ...],
+        miner_address: str,
     ) -> Block:
-        """Добыть кандидат поверх переданного родителя. Приём запускает узел."""
+        """Собрать кандидат поверх переданного родителя."""
         # Coinbase создаётся здесь, а не берётся из мемпула. Входов нет:
         # это новые монеты за работу майнера, а не перевод с чужого адреса.
         coinbase = Transaction(
@@ -38,6 +48,15 @@ class Miner:
             difficulty_bits=parent.header.difficulty_bits,
             nonce=0,
         )
-        block = Block(header, transactions)
+        return Block(header, transactions)
+
+    async def mine_next_block(
+        self,
+        parent: Block,
+        regular_transactions: tuple[Transaction, ...],
+        miner_address: str,
+    ) -> Block:
+        """Добыть кандидат поверх переданного родителя. Приём запускает узел."""
+        block = self.build_next_block(parent, regular_transactions, miner_address)
         await to_thread(self.mine, block)
         return block
