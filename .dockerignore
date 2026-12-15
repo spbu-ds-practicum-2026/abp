@@ -1,4 +1,7 @@
 **
+!pyproject.toml
+!uv.lock
+!.python-version
 !proto/
 !proto/**
 !services/
@@ -14,6 +17,10 @@
 !services/shard/pyproject.toml
 !services/shard/src/
 !services/shard/src/**
+!services/miner/
+!services/miner/pyproject.toml
+!services/miner/src/
+!services/miner/src/**
 services/node/src/node/grpc/generated/
 services/shard/src/shard/generated/**/*_pb2*.py
 **/__pycache__/

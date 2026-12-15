@@ -19,8 +19,7 @@
 
 ```bash
 uv python install 3.14
-uv lock
-uv sync --all-packages
+uv sync --locked --all-packages
 ```
 
 ## Сервисы
