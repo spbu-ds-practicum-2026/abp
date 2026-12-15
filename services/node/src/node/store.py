@@ -1,11 +1,13 @@
 import asyncio
 import hashlib
 import json
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from enum import StrEnum, auto
 from pathlib import Path
 
+from adaptix import Retort, validator
 from core.block import MAX_BLOCK_TRANSACTIONS, Block, BlockHeader, GenesisBlock
 from core.blockchain import Blockchain, ChainState
 from core.errors import InsufficientFundsError, InvalidAddressError, InvalidTransactionError
@@ -28,6 +30,17 @@ from node.storage.mempool import Mempool, rejected_transactions
 from node.storage.peers import PeerAddress, known_peers
 
 MAX_UINT64 = (1 << 64) - 1
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+_genesis_retort = Retort(
+    recipe=[
+        validator(
+            str,
+            lambda address: _SHA256_HEX.fullmatch(address) is not None,
+            "Expected a lowercase SHA-256 address",
+        ),
+        validator(int, lambda amount: 1 <= amount <= MAX_UINT64, "Expected a positive uint64"),
+    ],
+)
 
 
 class TransactionStatus(StrEnum):
@@ -39,7 +52,7 @@ class TransactionStatus(StrEnum):
 
 
 def _decode_sha256_hex(value: str, label: str = "Адрес") -> bytes:
-    if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
+    if _SHA256_HEX.fullmatch(value) is None:
         raise InvalidAddressError(f"{label} должен быть SHA-256 в нижнем hex-регистре")
     return bytes.fromhex(value)
 
@@ -73,14 +86,10 @@ class NodeStore:
             raise ValueError("Сложность genesis должна быть от 0 до 256")
         initial_utxos = UTXOSet()
         if genesis_file is not None:
-            allocations = json.loads(Path(genesis_file).read_text(encoding="utf-8"))
-            if not isinstance(allocations, dict):
-                raise ValueError("Genesis должен содержать объект адресов и сумм")
+            data = await asyncio.to_thread(Path(genesis_file).read_text, encoding="utf-8")
+            allocations = _genesis_retort.load(json.loads(data), dict[str, int])
             for address, amount in allocations.items():
-                address_hash = _decode_sha256_hex(address)
-                if type(amount) is not int or not 1 <= amount <= MAX_UINT64:
-                    raise ValueError("Сумма в genesis должна быть положительным uint64")
-                tx_id = hashlib.sha256(b"pm-wallet genesis:" + address_hash).hexdigest()
+                tx_id = hashlib.sha256(b"pm-wallet genesis:" + bytes.fromhex(address)).hexdigest()
                 initial_utxos.add(tx_id, 0, TxOutput(address, amount))
         genesis = GenesisBlock(difficulty_bits=difficulty, initial_utxos=initial_utxos)
         if existing is not None:
