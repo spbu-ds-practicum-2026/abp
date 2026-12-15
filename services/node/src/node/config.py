@@ -29,6 +29,10 @@ class NodeConfig:
     genesis_difficulty_bits: int = 20
     mining_host: str = "127.0.0.1"
     mining_port: int = 5052
+    p2p_host: str = "0.0.0.0"
+    p2p_port: int = 0
+    p2p_advertise: str = ""
+    p2p_seeds: str = ""
     log: LogConfig = field(default_factory=LogConfig)
 
 
