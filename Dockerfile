@@ -29,13 +29,26 @@ FROM generate-base AS build-node
 COPY services/node/pyproject.toml node/pyproject.toml
 COPY services/node/src node/src
 COPY proto/pmwallet/v1/node.proto proto/pmwallet/v1/node.proto
+COPY proto/pmwallet/mining/v1/mining.proto proto/pmwallet/mining/v1/mining.proto
 RUN generated=node/src/node/grpc/generated \
     && mkdir -p "$generated" \
     && python -m grpc_tools.protoc -I proto \
         --python_betterproto2_out="$generated" --python_betterproto2_opt=server_generation=async \
-        proto/pmwallet/v1/node.proto
+        proto/pmwallet/v1/node.proto proto/pmwallet/mining/v1/mining.proto
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv build --wheel --out-dir /dist node
+
+FROM generate-base AS build-miner
+COPY services/miner/pyproject.toml miner/pyproject.toml
+COPY services/miner/src miner/src
+COPY proto/pmwallet/mining/v1/mining.proto proto/pmwallet/mining/v1/mining.proto
+RUN generated=miner/src/miner/grpc/generated \
+    && mkdir -p "$generated" \
+    && python -m grpc_tools.protoc -I proto \
+        --python_betterproto2_out="$generated" --python_betterproto2_opt=server_generation=async \
+        proto/pmwallet/mining/v1/mining.proto
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv build --wheel --out-dir /dist miner
 
 FROM build-base AS install-shard
 RUN uv venv /opt/venv
@@ -48,6 +61,13 @@ RUN uv venv /opt/venv
 COPY --from=build-core /dist/ /wheels/
 COPY --from=build-shard /dist/ /wheels/
 COPY --from=build-node /dist/ /wheels/
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --python /opt/venv/bin/python /wheels/*.whl
+
+FROM build-base AS install-miner
+RUN uv venv /opt/venv
+COPY --from=build-core /dist/ /wheels/
+COPY --from=build-miner /dist/ /wheels/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --python /opt/venv/bin/python /wheels/*.whl
 
@@ -67,5 +87,10 @@ CMD ["python", "-m", "shard", "--host", "0.0.0.0", "--port", "5101", "--database
 FROM runtime AS node
 COPY --from=install-node /opt/venv /opt/venv
 ENV DATABASE_PATH=/data/database.db
-EXPOSE 8000 5051
+EXPOSE 8000 5051 5052
 CMD ["python", "-m", "node"]
+
+FROM runtime AS miner
+COPY --from=install-miner /opt/venv /opt/venv
+STOPSIGNAL SIGINT
+CMD ["python", "-m", "miner"]
