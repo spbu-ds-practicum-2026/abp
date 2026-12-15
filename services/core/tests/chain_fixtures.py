@@ -182,8 +182,12 @@ def child_block(parent, miner_address, *transactions, reward=50):
     contents = (coinbase, *transactions)
     return Block(
         BlockHeader(
-            height, parent.block_hash.hex(), calculate_merkle_root(contents),
-            parent.header.timestamp, parent.header.difficulty_bits, 0,
+            height,
+            parent.block_hash.hex(),
+            calculate_merkle_root(contents),
+            parent.header.timestamp,
+            parent.header.difficulty_bits,
+            0,
         ),
         contents,
     )

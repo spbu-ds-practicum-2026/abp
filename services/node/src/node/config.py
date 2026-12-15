@@ -22,7 +22,18 @@ class NodeConfig:
     http_port: int = 8000
     grpc_host: str = "0.0.0.0"
     grpc_port: int = 5051
+    database_path: str = "database.db"
+    allocation_file: str | None = None
+    local_shard_port: int = 5101
+    genesis_file: str | None = None
+    genesis_difficulty_bits: int = 20
+    mining_host: str = "127.0.0.1"
+    mining_port: int = 5052
     log: LogConfig = field(default_factory=LogConfig)
 
 
-config = dature.load(dature.EnvSource(), schema=NodeConfig)
+def load_config() -> NodeConfig:
+    return dature.load(dature.EnvSource(), schema=NodeConfig)
+
+
+config = load_config()

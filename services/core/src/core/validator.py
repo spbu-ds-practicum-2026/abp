@@ -67,7 +67,9 @@ class Validator:
                     rejected.pop(tx_id, None)
                     accepted.append(tx)
             if len(remaining) == before:
-                rejected.update(dict.fromkeys(remaining, "Не удалось разрешить зависимости транзакции"))
+                rejected.update(
+                    dict.fromkeys(remaining, "Не удалось разрешить зависимости транзакции")
+                )
                 break
         return MempoolSnapshot(tuple(accepted), rejected), staged
 

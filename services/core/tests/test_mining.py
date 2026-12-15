@@ -1,5 +1,6 @@
 import hashlib
 import unittest
+from threading import Event
 
 from chain_fixtures import MemoryDatabase, MemoryMempool, NodeHarness
 from core.block import Block, BlockHeader, GenesisBlock, calculate_merkle_root
@@ -21,6 +22,12 @@ class MiningTests(unittest.IsolatedAsyncioTestCase):
         block = GenesisBlock(difficulty_bits=-1)
         with self.assertRaises(ValueError):
             Miner().mine(block)
+
+    def test_mining_can_be_interrupted(self):
+        block = Block(BlockHeader(1, "0" * 64, calculate_merkle_root(()), 1, 256, 0), ())
+        stop = Event()
+        stop.set()
+        self.assertFalse(Miner().mine(block, stop))
 
     async def test_transfer_from_mempool_to_block(self):
         key = b"alice"
@@ -65,7 +72,9 @@ class MiningTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_spend_mined_output_in_next_block(self):
         alice_key, bob_key = b"alice", b"bob"
-        alice, bob, carol = [hashlib.sha256(key).hexdigest() for key in (alice_key, bob_key, b"carol")]
+        alice, bob, carol = [
+            hashlib.sha256(key).hexdigest() for key in (alice_key, bob_key, b"carol")
+        ]
         initial_id = "0" * 64
         initial = UTXOSet()
         initial.add(initial_id, 0, TxOutput(alice, 10))
@@ -97,11 +106,14 @@ class MiningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.transactions[1:], (payment,))
         self.assertEqual(first.header.prev_hash, genesis.block_hash.hex())
         self.assertEqual(first.block_hash[0], 0)
-        self.assertEqual((await chain.load_state()).utxos.outputs, {
-            (first.transactions[0].tx_id, 0): TxOutput(alice, chain.block_reward),
-            (payment.tx_id, 0): TxOutput(bob, 7),
-            (payment.tx_id, 1): TxOutput(alice, 3),
-        })
+        self.assertEqual(
+            (await chain.load_state()).utxos.outputs,
+            {
+                (first.transactions[0].tx_id, 0): TxOutput(alice, chain.block_reward),
+                (payment.tx_id, 0): TxOutput(bob, 7),
+                (payment.tx_id, 1): TxOutput(alice, 3),
+            },
+        )
         self.assertEqual(len(pool.snapshot().transactions), 0)
 
         # Во втором блоке Боб тратит полученный выход. Повтор платежа Алисы уже недействителен.
@@ -117,13 +129,16 @@ class MiningTests(unittest.IsolatedAsyncioTestCase):
             [genesis.block_hash, first.block_hash, second.block_hash],
         )
         self.assertEqual((await chain.load_state()).tip.header.height, 2)
-        self.assertEqual((await chain.load_state()).utxos.outputs, {
-            (payment.tx_id, 1): TxOutput(alice, 3),
-            (first.transactions[0].tx_id, 0): TxOutput(alice, chain.block_reward),
-            (second.transactions[0].tx_id, 0): TxOutput(alice, chain.block_reward),
-            (onward.tx_id, 0): TxOutput(carol, 5),
-            (onward.tx_id, 1): TxOutput(bob, 2),
-        })
+        self.assertEqual(
+            (await chain.load_state()).utxos.outputs,
+            {
+                (payment.tx_id, 1): TxOutput(alice, 3),
+                (first.transactions[0].tx_id, 0): TxOutput(alice, chain.block_reward),
+                (second.transactions[0].tx_id, 0): TxOutput(alice, chain.block_reward),
+                (onward.tx_id, 0): TxOutput(carol, 5),
+                (onward.tx_id, 1): TxOutput(bob, 2),
+            },
+        )
         self.assertEqual(pool.snapshot().transactions, ())
 
     async def test_revalidate_after_external_block(self):
@@ -135,7 +150,7 @@ class MiningTests(unittest.IsolatedAsyncioTestCase):
                 initial = UTXOSet()
                 initial.add("0" * 64, 0, TxOutput(address, 10))
                 chain = NodeHarness(
-                    lambda k, m, s: k == key and s == b"ok",
+                    lambda k, m, s, key=key: k == key and s == b"ok",
                     MemoryDatabase(),
                 )
                 await chain.initialize(GenesisBlock(0), initial)
@@ -155,7 +170,9 @@ class MiningTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await validator.get_valid_transactions(), (parent, child))
                 self.assertEqual((await chain.load_state()).utxos.outputs, initial.outputs)
 
-                included = Transaction(parent.inputs, (TxOutput(address, 10),)) if conflicting else parent
+                included = (
+                    Transaction(parent.inputs, (TxOutput(address, 10),)) if conflicting else parent
+                )
                 coinbase = Transaction(
                     (), (TxOutput(address, chain.block_reward),), coinbase_height=1
                 )

@@ -1,17 +1,15 @@
 from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
+from pathlib import Path
 
-from dishka import Provider, Scope, make_async_container, provide
-from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+from dishka import Provider, Scope, provide
+from shard.service import shard_server
 
-from node.config import NodeConfig, config
+from node.config import NodeConfig
+from node.grpc.mining_service import MiningService
 from node.grpc.service import NodeService
-from node.storage.db import Base
-from node.storage.mempool import Mempool
+from node.storage.blocks import AllocationConfig, BlockStorage
+from node.store import NodeStore
 
 
 class NodeProvider(Provider):
@@ -20,37 +18,27 @@ class NodeProvider(Provider):
         self._config = config
 
     @provide(scope=Scope.APP)
-    async def engine(self) -> AsyncIterator[AsyncEngine]:
-        engine = create_async_engine("sqlite+aiosqlite:///database.db")
-
-        try:
-            async with engine.begin() as conn:
-                await conn.run_sync(Base.metadata.create_all)
-
-            yield engine
-        finally:
-            await engine.dispose()
-
-    @provide(scope=Scope.APP)
-    def session_factory(
-        self,
-        engine: AsyncEngine,
-    ) -> async_sessionmaker[AsyncSession]:
-        return async_sessionmaker(engine, expire_on_commit=False)
-
-    @provide(scope=Scope.REQUEST)
-    async def session(
-        self,
-        factory: async_sessionmaker[AsyncSession],
-    ) -> AsyncIterator[AsyncSession]:
-        async with factory() as session:
-            yield session
+    async def block_storage(self) -> AsyncIterator[BlockStorage]:
+        config = self._config
+        node_database = Path(config.database_path)
+        async with AsyncExitStack() as stack:
+            allocation = None
+            if config.allocation_file is not None:
+                allocation = AllocationConfig.from_file(config.allocation_file)
+            elif config.local_shard_port:
+                endpoint = f"127.0.0.1:{config.local_shard_port}"
+                shard_database = node_database.with_name(f"{node_database.stem}-shard.db")
+                await stack.enter_async_context(shard_server(shard_database, endpoint))
+                allocation = AllocationConfig(4096, 1024, (endpoint,))
+            yield await stack.enter_async_context(
+                BlockStorage(node_database).open(allocation=allocation)
+            )
 
     @provide(scope=Scope.APP)
-    async def mempool(self, session: AsyncSession) -> Mempool:
-        return Mempool(session)
+    async def store(self, block_storage: BlockStorage) -> NodeStore:
+        store = NodeStore(block_storage)
+        await store.initialize(self._config.genesis_difficulty_bits, self._config.genesis_file)
+        return store
 
     grpc_service = provide(NodeService, scope=Scope.APP)
-
-
-container = make_async_container(NodeProvider(config))
+    mining_service = provide(MiningService, scope=Scope.APP)

@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from chain_fixtures import MemoryDatabase, MemoryMempool, NodeHarness
 from core.block import Block, BlockHeader, GenesisBlock, calculate_merkle_root
-from core.blockchain import BLOCK_REWARD, Blockchain
+from core.blockchain import BLOCK_REWARD
 from core.miner import Miner
 from core.transaction import Transaction, TxInput, TxOutput, UTXOSet
 
@@ -15,9 +15,7 @@ class CoinbaseTests(unittest.IsolatedAsyncioTestCase):
         self.key = b"miner"
         self.address = hashlib.sha256(self.key).hexdigest()
         # Подписи здесь тестовые; настоящая криптография передаётся через callback.
-        self.chain = NodeHarness(
-            lambda k, m, s: k == self.key and s == b"ok", MemoryDatabase()
-        )
+        self.chain = NodeHarness(lambda k, m, s: k == self.key and s == b"ok", MemoryDatabase())
         await self.chain.initialize(GenesisBlock(0))
         self.pool = MemoryMempool()
         self.chain.mempool = self.pool
@@ -46,7 +44,9 @@ class CoinbaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.transactions, (self.coinbase(1),))
         self.assertEqual(second.transactions, (self.coinbase(2),))
         self.assertNotEqual(first.transactions[0].tx_id, second.transactions[0].tx_id)
-        self.assertEqual(sum(out.amount for out in (await self.chain.load_state()).utxos.outputs.values()), 100)
+        self.assertEqual(
+            sum(out.amount for out in (await self.chain.load_state()).utxos.outputs.values()), 100
+        )
         self.assertEqual(len(self.pool.snapshot().transactions), 0)
         payload = json.loads(second.to_bytes())
         self.assertEqual(payload["transactions"][0]["coinbase_height"], 2)
@@ -63,8 +63,12 @@ class CoinbaseTests(unittest.IsolatedAsyncioTestCase):
         second = await self.validator.mine_next_block(Miner(), self.address)
         self.assertEqual(second.transactions[1:], (spend,))
         self.assertNotIn((reward.tx_id, 0), (await self.chain.load_state()).utxos.outputs)
-        self.assertEqual((await self.chain.load_state()).utxos.get(spend.tx_id, 0).amount, BLOCK_REWARD)
-        self.assertEqual(sum(out.amount for out in (await self.chain.load_state()).utxos.outputs.values()), 100)
+        self.assertEqual(
+            (await self.chain.load_state()).utxos.get(spend.tx_id, 0).amount, BLOCK_REWARD
+        )
+        self.assertEqual(
+            sum(out.amount for out in (await self.chain.load_state()).utxos.outputs.values()), 100
+        )
 
     async def test_reward_cannot_be_spent_in_its_own_block(self):
         reward = self.coinbase()
@@ -124,11 +128,11 @@ class CoinbaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.chain.load_state()).tip.header.height, 0)
 
     def test_regular_transaction_serialization_is_unchanged(self):
-        tx = Transaction((TxInput("0" * 64, 0, self.key, b"ok"),),
-                         (TxOutput(self.address, 10),))
+        tx = Transaction((TxInput("0" * 64, 0, self.key, b"ok"),), (TxOutput(self.address, 10),))
         unsigned = {
-            "inputs": [{"previous_tx_id": "0" * 64, "output_index": 0,
-                        "public_key": self.key.hex()}],
+            "inputs": [
+                {"previous_tx_id": "0" * 64, "output_index": 0, "public_key": self.key.hex()}
+            ],
             "outputs": [{"recipient": self.address, "amount": 10}],
         }
         expected_signing = json.dumps(unsigned, sort_keys=True, separators=(",", ":")).encode()

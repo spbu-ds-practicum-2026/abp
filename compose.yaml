@@ -1,0 +1,65 @@
+services:
+  shard:
+    build:
+      context: .
+      target: shard
+    volumes:
+      - shard-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import grpc; grpc.channel_ready_future(grpc.insecure_channel('127.0.0.1:5101')).result(timeout=2)"
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  node:
+    build:
+      context: .
+      target: node
+    depends_on:
+      shard:
+        condition: service_healthy
+    environment:
+      ALLOCATION_FILE: /etc/pmwallet/allocation.json
+      LOCAL_SHARD_PORT: "0"
+      MINING_HOST: 0.0.0.0
+    configs:
+      - source: shard-allocation
+        target: /etc/pmwallet/allocation.json
+    ports:
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:5051:5051"
+    volumes:
+      - node-state:/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  miner:
+    profiles: [mining]
+    build:
+      context: .
+      target: miner
+    depends_on:
+      node:
+        condition: service_healthy
+    environment:
+      NODE_ENDPOINT: node:5052
+      MINER_ADDRESS: ${MINER_ADDRESS:-}
+
+volumes:
+  node-state:
+  shard-data:
+
+configs:
+  shard-allocation:
+    file: services/node/allocation.compose.json

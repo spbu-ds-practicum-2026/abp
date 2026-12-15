@@ -1,0 +1,271 @@
+import asyncio
+import hashlib
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from enum import StrEnum, auto
+from pathlib import Path
+
+from core.block import MAX_BLOCK_TRANSACTIONS, Block, BlockHeader, GenesisBlock
+from core.blockchain import Blockchain, ChainState
+from core.errors import InsufficientFundsError, InvalidAddressError, InvalidTransactionError
+from core.signatures import verify_ed25519
+from core.transaction import Transaction, TxInput, TxOutput, UTXOSet
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from node.mining_limits import MAX_MEMPOOL_TRANSACTION_BYTES
+from node.storage.blocks import BlockStorage
+from node.storage.canonical import (
+    canonical_blocks,
+    canonical_transactions,
+    chain_tip,
+    load_utxos,
+    utxos,
+)
+from node.storage.mempool import Mempool, rejected_transactions
+
+MAX_UINT64 = (1 << 64) - 1
+
+
+class TransactionStatus(StrEnum):
+    PENDING = auto()
+    CONFIRMED = auto()
+    FINALIZED = auto()
+    REJECTED = auto()
+    NOT_FOUND = auto()
+
+
+def _decode_sha256_hex(value: str, label: str = "Адрес") -> bytes:
+    if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
+        raise InvalidAddressError(f"{label} должен быть SHA-256 в нижнем hex-регистре")
+    return bytes.fromhex(value)
+
+
+async def _tip_height(db: AsyncConnection) -> int:
+    height = await db.scalar(select(chain_tip.c.height))
+    if height is None:
+        raise RuntimeError("Вершина цепочки не инициализирована")
+    return height
+
+
+class NodeStore:
+    def __init__(self, blocks: BlockStorage) -> None:
+        self._blocks = blocks
+        self._tip_condition = asyncio.Condition()
+
+    @asynccontextmanager
+    async def _transaction(self, *, write: bool = False) -> AsyncIterator[AsyncConnection]:
+        async with self._blocks.engine.begin() as db:
+            await db.exec_driver_sql("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield db
+
+    async def initialize(self, difficulty: int, genesis_file: str | None) -> None:
+        async with self._blocks.engine.connect() as db:
+            existing = await db.scalar(
+                select(canonical_blocks.c.block_hash).where(canonical_blocks.c.height == 0)
+            )
+        if existing is not None and genesis_file is None:
+            return
+        if not 0 <= difficulty <= 256:
+            raise ValueError("Сложность genesis должна быть от 0 до 256")
+        initial_utxos = UTXOSet()
+        if genesis_file is not None:
+            allocations = json.loads(Path(genesis_file).read_text(encoding="utf-8"))
+            if not isinstance(allocations, dict):
+                raise ValueError("Genesis должен содержать объект адресов и сумм")
+            for address, amount in allocations.items():
+                address_hash = _decode_sha256_hex(address)
+                if type(amount) is not int or not 1 <= amount <= MAX_UINT64:
+                    raise ValueError("Сумма в genesis должна быть положительным uint64")
+                tx_id = hashlib.sha256(b"pm-wallet genesis:" + address_hash).hexdigest()
+                initial_utxos.add(tx_id, 0, TxOutput(address, amount))
+        genesis = GenesisBlock(difficulty_bits=difficulty, initial_utxos=initial_utxos)
+        if existing is not None:
+            if existing != genesis.block_hash:
+                raise ValueError("Настройки genesis расходятся с сохранённой цепочкой")
+            return
+        await self._blocks.save_validated_block(genesis)
+        await self._blocks.canonical.consider_tip(genesis.block_hash)
+
+    async def append_validated_block(self, block: Block) -> bool:
+        await self._blocks.save_validated_block(block)
+        changed = await self._blocks.canonical.consider_tip(block.block_hash)
+        if changed:
+            async with self._tip_condition:
+                self._tip_condition.notify_all()
+        return changed
+
+    async def submit_mined_block(self, block: Block) -> bool:
+        async with self._transaction() as db:
+            tip_hash = await db.scalar(
+                select(canonical_blocks.c.block_hash).join(
+                    chain_tip, canonical_blocks.c.height == chain_tip.c.height
+                )
+            )
+            outputs = await load_utxos(db)
+        if tip_hash is None:
+            raise RuntimeError("Вершина цепочки не инициализирована")
+        if block.header.prev_hash != tip_hash.hex():
+            return False
+        payload = await self._blocks.read_block(tip_hash)
+        if payload is None:
+            raise RuntimeError("Тело зафиксированной вершины отсутствует")
+        staged = UTXOSet()
+        staged.outputs = outputs
+        Blockchain(verify_ed25519).prepare_block(
+            block, ChainState(Block.from_bytes(payload), staged)
+        )
+        return await self.append_validated_block(block)
+
+    async def get_tip_header(self) -> BlockHeader:
+        return (await self.get_tip_block()).header
+
+    async def get_tip_block(self) -> Block:
+        async with self._blocks.engine.connect() as db:
+            tip = await db.scalar(
+                select(canonical_blocks.c.block_hash).join(
+                    chain_tip,
+                    canonical_blocks.c.height == chain_tip.c.height,
+                )
+            )
+        if tip is None:
+            raise RuntimeError("Вершина цепочки не инициализирована")
+        payload = await self._blocks.read_block(tip)
+        if payload is None:
+            raise RuntimeError("Тело зафиксированной вершины отсутствует")
+        return Block.from_bytes(payload)
+
+    async def wait_for_tip(self, known_hash: bytes, timeout: float = 30) -> bytes:
+        async with self._tip_condition:
+            current = (await self.get_tip_header()).block_hash
+            if current != known_hash:
+                return current
+            try:
+                await asyncio.wait_for(self._tip_condition.wait(), timeout)
+            except TimeoutError:
+                pass
+            return (await self.get_tip_header()).block_hash
+
+    async def get_balance(self, address: bytes) -> tuple[int, int]:
+        if len(address) != 32:
+            raise InvalidAddressError("Адрес должен содержать 32 байта")
+        async with self._transaction() as db:
+            height = await _tip_height(db)
+            amounts = await db.scalars(select(utxos.c.amount).where(utxos.c.recipient == address))
+            balance = sum(int.from_bytes(amount) for amount in amounts)
+        if balance > MAX_UINT64:
+            raise OverflowError("Баланс превышает диапазон uint64")
+        return balance, height
+
+    async def prepare_transaction(
+        self,
+        public_key: bytes,
+        recipient: str,
+        amount: int,
+    ) -> Transaction:
+        if len(public_key) != 32:
+            raise InvalidTransactionError("Публичный ключ Ed25519 должен содержать 32 байта")
+        _decode_sha256_hex(recipient)
+        if not 1 <= amount <= MAX_UINT64:
+            raise InvalidTransactionError("Сумма должна быть положительным uint64")
+
+        sender = hashlib.sha256(public_key).digest()
+        async with self._transaction() as db:
+            reserved = {
+                (bytes.fromhex(item.previous_tx_id), item.output_index)
+                for row in await Mempool(db).get_all()
+                for item in row.transaction.inputs
+            }
+            outputs = await db.execute(
+                select(utxos.c.tx_id, utxos.c.output_index, utxos.c.amount)
+                .where(utxos.c.recipient == sender)
+                .order_by(utxos.c.tx_id, utxos.c.output_index)
+            )
+            total = 0
+            inputs = []
+            for tx_id, index, available in outputs:
+                if (tx_id, index) in reserved:
+                    continue
+                inputs.append(TxInput(tx_id.hex(), index, public_key, b""))
+                total += int.from_bytes(available)
+                if total >= amount:
+                    break
+        if total < amount:
+            raise InsufficientFundsError("Недостаточно доступных UTXO")
+        outputs = [TxOutput(recipient, amount)]
+        if total > amount:
+            outputs.append(TxOutput(sender.hex(), total - amount))
+        return Transaction(tuple(inputs), tuple(outputs))
+
+    async def submit_transaction(self, transaction: Transaction) -> str:
+        for output in transaction.outputs:
+            _decode_sha256_hex(output.recipient)
+        tx_id = transaction.tx_id
+        async with self._transaction(write=True) as db:
+            confirmed = await db.scalar(
+                select(canonical_transactions.c.tx_id).where(
+                    canonical_transactions.c.tx_id == bytes.fromhex(tx_id)
+                )
+            )
+            pool = Mempool(db)
+            if confirmed is not None or await pool.get(tx_id) is not None:
+                return tx_id
+            if len(transaction.to_bytes()) > MAX_MEMPOOL_TRANSACTION_BYTES:
+                raise InvalidTransactionError("Транзакция превышает лимит размера мемпула")
+            staged = UTXOSet()
+            staged.outputs = await load_utxos(db)
+            pending = await pool.get_all()
+            reserved = {
+                (item.previous_tx_id, item.output_index)
+                for row in pending
+                for item in row.transaction.inputs
+            }
+            if any(
+                (item.previous_tx_id, item.output_index) in reserved for item in transaction.inputs
+            ):
+                raise InsufficientFundsError("Выход уже используется транзакцией в мемпуле")
+            for row in pending:
+                staged.apply(row.transaction, verify_ed25519)
+            staged.apply(transaction, verify_ed25519)
+            await pool.add(transaction)
+        return tx_id
+
+    async def get_transaction_status(self, tx_id: str) -> tuple[TransactionStatus, int]:
+        tx_hash = _decode_sha256_hex(tx_id, "Идентификатор транзакции")
+        async with self._transaction() as db:
+            height = await db.scalar(
+                select(canonical_transactions.c.block_height).where(
+                    canonical_transactions.c.tx_id == tx_hash
+                )
+            )
+            if height is not None:
+                confirmations = await _tip_height(db) - height + 1
+                return (
+                    TransactionStatus.FINALIZED
+                    if confirmations >= 3
+                    else TransactionStatus.CONFIRMED,
+                    confirmations,
+                )
+            if await Mempool(db).get(tx_id) is not None:
+                return TransactionStatus.PENDING, 0
+            if (
+                await db.scalar(
+                    select(rejected_transactions.c.tx_id).where(
+                        rejected_transactions.c.tx_id == tx_hash
+                    )
+                )
+                is not None
+            ):
+                return TransactionStatus.REJECTED, 0
+            return TransactionStatus.NOT_FOUND, 0
+
+    async def pending_transactions(self) -> tuple[Transaction, ...]:
+        async with self._transaction() as db:
+            return tuple(row.transaction for row in await Mempool(db).get_all())
+
+    async def mining_transactions(self) -> tuple[Transaction, ...]:
+        async with self._transaction() as db:
+            return tuple(
+                row.transaction for row in await Mempool(db).get_all(MAX_BLOCK_TRANSACTIONS)
+            )

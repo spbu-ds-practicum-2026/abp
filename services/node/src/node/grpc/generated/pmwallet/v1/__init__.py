@@ -168,9 +168,6 @@ class Transaction(betterproto2.Message):
     inputs: "list[TransactionInput]" = betterproto2.field(
         1, betterproto2.TYPE_MESSAGE, repeated=True
     )
-    """
-    Signing payload is Core's canonical compact JSON of inputs and outputs, without signatures.
-    """
 
     outputs: "list[TransactionOutput]" = betterproto2.field(
         2, betterproto2.TYPE_MESSAGE, repeated=True
@@ -189,9 +186,6 @@ class TransactionInput(betterproto2.Message):
     public_key: "bytes" = betterproto2.field(3, betterproto2.TYPE_BYTES)
 
     signature: "bytes" = betterproto2.field(4, betterproto2.TYPE_BYTES)
-    """
-    Ed25519 over the canonical transaction signing bytes.
-    """
 
 
 default_message_pool.register_message("pmwallet.v1", "TransactionInput", TransactionInput)

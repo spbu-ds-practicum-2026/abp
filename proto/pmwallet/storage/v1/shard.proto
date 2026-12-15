@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package pmwallet.storage.v1;
+
+service ShardService {
+  rpc PutBlock(PutBlockRequest) returns (PutBlockResponse);
+  rpc GetBlock(GetBlockRequest) returns (GetBlockResponse);
+}
+
+message PutBlockRequest {
+  uint64 height = 1;
+  bytes block_hash = 2;
+  bytes payload = 3;
+}
+
+message PutBlockResponse {}
+
+message GetBlockRequest {
+  uint64 height = 1;
+  bytes block_hash = 2;
+}
+
+message GetBlockResponse {
+  bytes payload = 1;
+}

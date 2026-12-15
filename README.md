@@ -4,6 +4,8 @@
 
 - `proto/` — исходные `.proto`-файлы;
 - `services/node/` — Python Node-сервис;
+- `services/miner/` — процесс майнинга в составе узла;
+- `services/shard/` — gRPC-сервис хранения тел блоков;
 - `services/client/` — Rust-клиент;
 - `services/core/` — Python Core-сервис;
 - `docs/` — техническая документация.
@@ -24,8 +26,15 @@ uv sync --all-packages
 ## Сервисы
 
 - [`Node`](services/node/README.md) — Python gRPC-сервис;
+- [`Miner`](services/miner/README.md) — отдельный сервис Proof of Work;
 - `Client` — Rust-клиент;
 - `Core` — Python Core-сервис.
+
+Корневой `compose.yaml` запускает ноду и шард отдельными сервисами с собственными томами SQLite.
+
+```bash
+docker compose up --build --wait
+```
 
 ## Buf
 

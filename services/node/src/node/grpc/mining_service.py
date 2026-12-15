@@ -1,0 +1,93 @@
+import asyncio
+import re
+
+import structlog
+from core.block import Block
+from core.miner import Miner
+from core.transaction import Transaction
+from grpclib import GRPCError
+from grpclib.const import Status
+
+from node.grpc.generated.pmwallet.mining.v1 import (
+    GetBlockTemplateRequest,
+    GetBlockTemplateResponse,
+    MiningServiceBase,
+    SubmitMinedBlockRequest,
+    SubmitMinedBlockResponse,
+    WaitForTipRequest,
+    WaitForTipResponse,
+)
+from node.mining_limits import MAX_BLOCK_TEMPLATE_BYTES
+from node.store import NodeStore
+
+log = structlog.get_logger("node.grpc.mining")
+
+
+class MiningService(MiningServiceBase):
+    def __init__(self, store: NodeStore) -> None:
+        self._store = store
+        self._miner = Miner()
+
+    def _template_payload(
+        self, parent: Block, transactions: tuple[Transaction, ...], address: str
+    ) -> bytes:
+        empty = self._miner.build_next_block(parent, (), address)
+        size = len(empty.to_bytes())
+        selected = []
+        for transaction in transactions:
+            next_size = size + 1 + len(transaction.to_bytes())
+            if next_size > MAX_BLOCK_TEMPLATE_BYTES:
+                break
+            selected.append(transaction)
+            size = next_size
+        candidate = self._miner.build_next_block(parent, tuple(selected), address)
+        payload = candidate.to_bytes()
+        if len(payload) > MAX_BLOCK_TEMPLATE_BYTES:
+            raise ValueError("Шаблон блока превышает лимит")
+        return payload
+
+    async def get_block_template(
+        self, message: GetBlockTemplateRequest
+    ) -> GetBlockTemplateResponse:
+        if re.fullmatch(r"[0-9a-f]{64}", message.miner_address) is None:
+            raise GRPCError(Status.INVALID_ARGUMENT, "Неверный адрес майнера")
+        while True:
+            parent = await self._store.get_tip_block()
+            transactions = await self._store.mining_transactions()
+            if (await self._store.get_tip_header()).block_hash != parent.block_hash:
+                continue
+            try:
+                payload = await asyncio.to_thread(
+                    self._template_payload, parent, transactions, message.miner_address
+                )
+            except ValueError as error:
+                raise GRPCError(Status.RESOURCE_EXHAUSTED, str(error)) from error
+            if (await self._store.get_tip_header()).block_hash == parent.block_hash:
+                return GetBlockTemplateResponse(block=payload)
+
+    async def wait_for_tip(self, message: WaitForTipRequest) -> WaitForTipResponse:
+        if len(message.known_tip_hash) != 32:
+            raise GRPCError(Status.INVALID_ARGUMENT, "Хеш вершины должен содержать 32 байта")
+        return WaitForTipResponse(tip_hash=await self._store.wait_for_tip(message.known_tip_hash))
+
+    async def submit_mined_block(
+        self, message: SubmitMinedBlockRequest
+    ) -> SubmitMinedBlockResponse:
+        try:
+            block = Block.from_bytes(message.block)
+            if not block.has_valid_proof():
+                raise ValueError("Блок не прошёл Proof of Work")
+        except ValueError as error:
+            raise GRPCError(Status.INVALID_ARGUMENT, str(error)) from error
+
+        try:
+            canonical = await self._store.submit_mined_block(block)
+        except ValueError as error:
+            raise GRPCError(Status.INVALID_ARGUMENT, str(error)) from error
+        if canonical:
+            log.info(
+                "Mined block accepted",
+                height=block.header.height,
+                block_hash=block.block_hash.hex(),
+            )
+        return SubmitMinedBlockResponse(canonical=canonical)

@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+package pmwallet.mining.v1;
+
+// Внутренний интерфейс между нодой и отдельным майнером.
+service MiningService {
+  rpc GetBlockTemplate(GetBlockTemplateRequest) returns (GetBlockTemplateResponse);
+  rpc WaitForTip(WaitForTipRequest) returns (WaitForTipResponse);
+  rpc SubmitMinedBlock(SubmitMinedBlockRequest) returns (SubmitMinedBlockResponse);
+}
+
+message GetBlockTemplateRequest {
+  string miner_address = 1;
+}
+
+message GetBlockTemplateResponse {
+  bytes block = 1;
+}
+
+message WaitForTipRequest {
+  bytes known_tip_hash = 1;
+}
+
+message WaitForTipResponse {
+  bytes tip_hash = 1;
+}
+
+message SubmitMinedBlockRequest {
+  bytes block = 1;
+}
+
+message SubmitMinedBlockResponse {
+  bool canonical = 1;
+}

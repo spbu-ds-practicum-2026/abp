@@ -100,16 +100,17 @@ class Transaction:
         return text.encode("utf-8")
 
     @classmethod
-    def from_dict(cls, data: object) -> "Transaction":
+    def from_dict(cls, data: object) -> Transaction:
         """Восстановить транзакцию из полей её JSON-представления."""
+        # Неверная форма сетевого сообщения остаётся ValueError для вызывающего валидатора.
         if not isinstance(data, dict):
-            raise ValueError("Транзакция должна быть JSON-объектом")
+            raise ValueError("Транзакция должна быть JSON-объектом")  # noqa: TRY004
 
         inputs = data.get("inputs")
         outputs = data.get("outputs")
         coinbase_height = data.get("coinbase_height")
         if not isinstance(inputs, list) or not isinstance(outputs, list):
-            raise ValueError("Входы и выходы транзакции должны быть списками")
+            raise ValueError("Входы и выходы транзакции должны быть списками")  # noqa: TRY004
         if "coinbase_height" in data and type(coinbase_height) is not int:
             raise ValueError("Высота coinbase должна быть целым числом")
 
@@ -126,7 +127,7 @@ class Transaction:
 
 def _decode_input(data: object) -> TxInput:
     if not isinstance(data, dict):
-        raise ValueError("Вход транзакции должен быть JSON-объектом")
+        raise ValueError("Вход транзакции должен быть JSON-объектом")  # noqa: TRY004
 
     previous_tx_id = data.get("previous_tx_id")
     output_index = data.get("output_index")
@@ -135,7 +136,7 @@ def _decode_input(data: object) -> TxInput:
     if not isinstance(previous_tx_id, str) or type(output_index) is not int:
         raise ValueError("Неверный формат ссылки на предыдущий выход")
     if not isinstance(public_key, str) or not isinstance(signature, str):
-        raise ValueError("Публичный ключ и подпись должны быть hex-строками")
+        raise ValueError("Публичный ключ и подпись должны быть hex-строками")  # noqa: TRY004
 
     try:
         return TxInput(
@@ -147,7 +148,7 @@ def _decode_input(data: object) -> TxInput:
 
 def _decode_output(data: object) -> TxOutput:
     if not isinstance(data, dict):
-        raise ValueError("Выход транзакции должен быть JSON-объектом")
+        raise ValueError("Выход транзакции должен быть JSON-объектом")  # noqa: TRY004
 
     recipient = data.get("recipient")
     amount = data.get("amount")

@@ -1,0 +1,19 @@
+[project]
+name = "miner"
+version = "0.1.0"
+description = "PMWallet standalone miner"
+requires-python = ">=3.14"
+dependencies = [
+    "betterproto2>=0.10.0",
+    "dature>=1.6.4",
+    "grpcio>=1.85.3",
+    "grpclib>=0.4.9",
+    "core",
+]
+
+[tool.uv.sources]
+core = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"

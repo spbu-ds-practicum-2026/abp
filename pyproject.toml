@@ -8,12 +8,16 @@ dependencies = []
 [tool.uv.workspace]
 members = [
     "services/core",
-    "services/node"
+    "services/node",
+    "services/shard",
+    "services/miner",
 ]
 
 [dependency-groups]
 dev = [
     "betterproto2-compiler>=0.10.1",
+    "grpcio-tools==1.85.3",
+    "hypothesis>=6.170",
     "ruff>=0.17.5",
 ]
 

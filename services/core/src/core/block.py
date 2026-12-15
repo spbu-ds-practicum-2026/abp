@@ -1,8 +1,11 @@
-from dataclasses import dataclass
-import json
 import hashlib
+import json
+from dataclasses import dataclass
 
-from .transaction import Transaction
+from .transaction import Transaction, TxOutput, UTXOSet
+
+BLOCK_REWARD = 50
+MAX_BLOCK_TRANSACTIONS = 100
 
 
 def calculate_merkle_root(
@@ -27,14 +30,14 @@ def calculate_merkle_root(
 
 
 @dataclass
-class BlockHeader():
-    height: int # Порядковый номер блока в цепочке 
+class BlockHeader:
+    height: int  # Порядковый номер блока в цепочке
     prev_hash: str
-    tx_root: str # Корень дерева Меркла транзакций
+    tx_root: str  # Корень дерева Меркла транзакций
     timestamp: int
     difficulty_bits: int
-    nonce: int 
-    version: int = 1 # Версия блока 
+    nonce: int
+    version: int = 1  # Версия блока
 
     def to_bytes(self) -> bytes:
         data = {
@@ -87,8 +90,7 @@ class Block:
         block_data = {
             "header": json.loads(self.header.to_bytes()),
             "transactions": [
-                json.loads(transaction.to_bytes())
-                for transaction in self.transactions
+                json.loads(transaction.to_bytes()) for transaction in self.transactions
             ],
         }
 
@@ -102,19 +104,20 @@ class Block:
         return block_text.encode("utf-8")
 
     @classmethod
-    def from_bytes(cls, payload: bytes) -> "Block":
+    def from_bytes(cls, payload: bytes) -> Block:
         """Восстановить блок из JSON, записанного методом to_bytes."""
+        # Неверная форма сетевого сообщения остаётся ValueError для вызывающего валидатора.
         try:
             data = json.loads(payload.decode("utf-8"))
         except (ValueError, RecursionError) as error:
             raise ValueError("Некорректный JSON блока") from error
         if not isinstance(data, dict):
-            raise ValueError("Блок должен быть JSON-объектом")
+            raise ValueError("Блок должен быть JSON-объектом")  # noqa: TRY004
 
         header = data.get("header")
         transactions = data.get("transactions")
         if not isinstance(header, dict) or not isinstance(transactions, list):
-            raise ValueError("Блок должен содержать заголовок и список транзакций")
+            raise ValueError("Блок должен содержать заголовок и список транзакций")  # noqa: TRY004
 
         integer_fields = ("version", "height", "timestamp", "difficulty_bits", "nonce")
         hash_fields = ("prev_hash", "tx_root")
@@ -131,6 +134,37 @@ class Block:
             ):
                 raise ValueError(f"{field} должен быть SHA-256 в нижнем hex-регистре")
 
+        if "genesis_outputs" in data:
+            if transactions or not isinstance(data["genesis_outputs"], list):
+                raise ValueError("Genesis-блок должен содержать только начальные выходы")
+            initial = UTXOSet()
+            for entry in data["genesis_outputs"]:
+                if not isinstance(entry, list) or len(entry) != 4:
+                    raise ValueError("Неверный начальный выход genesis-блока")
+                tx_id, index, recipient, amount = entry
+                if (
+                    not isinstance(tx_id, str)
+                    or len(tx_id) != 64
+                    or any(char not in "0123456789abcdef" for char in tx_id)
+                    or type(index) is not int
+                    or index < 0
+                    or not isinstance(recipient, str)
+                    or len(recipient) != 64
+                    or any(char not in "0123456789abcdef" for char in recipient)
+                    or type(amount) is not int
+                    or not 1 <= amount < 1 << 64
+                ):
+                    raise ValueError("Неверный начальный выход genesis-блока")
+                initial.add(tx_id, index, TxOutput(recipient, amount))
+            genesis = GenesisBlock(
+                difficulty_bits=header["difficulty_bits"],
+                timestamp=header["timestamp"],
+                initial_utxos=initial,
+            )
+            if genesis.header != BlockHeader(**header):
+                raise ValueError("Genesis-блок не соответствует начальным выходам")
+            return genesis
+
         return cls(
             BlockHeader(**header),
             tuple(Transaction.from_dict(transaction) for transaction in transactions),
@@ -145,8 +179,15 @@ class Block:
 
 
 class GenesisBlock(Block):
-    def __init__(self, difficulty_bits: int = 20, timestamp: int = 0) -> None:
+    def __init__(
+        self,
+        difficulty_bits: int = 20,
+        timestamp: int = 0,
+        *,
+        initial_utxos: UTXOSet | None = None,
+    ) -> None:
         transactions: tuple[Transaction, ...] = ()
+        self._outputs: tuple[tuple[str, int, str, int], ...] | None = None
         header = BlockHeader(
             height=0,
             prev_hash="0" * 64,
@@ -155,4 +196,40 @@ class GenesisBlock(Block):
             difficulty_bits=difficulty_bits,
             nonce=0,
         )
-        super().__init__(header, transactions)
+        if initial_utxos is None:
+            super().__init__(header, transactions)
+            return
+        self._outputs = tuple(
+            (tx_id, index, output.recipient, output.amount)
+            for (tx_id, index), output in sorted(initial_utxos.outputs.items())
+        )
+        commitment = {
+            "difficulty_bits": difficulty_bits,
+            "block_reward": BLOCK_REWARD,
+            "max_block_txs": MAX_BLOCK_TRANSACTIONS,
+            "initial_outputs": self._outputs,
+        }
+        header.tx_root = hashlib.sha256(
+            json.dumps(
+                commitment, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            ).encode()
+        ).hexdigest()
+        self.header = header
+        self.transactions = transactions
+
+    @property
+    def initial_utxos(self) -> UTXOSet | None:
+        if self._outputs is None:
+            return None
+        result = UTXOSet()
+        for tx_id, index, recipient, amount in self._outputs:
+            result.add(tx_id, index, TxOutput(recipient, amount))
+        return result
+
+    def to_bytes(self) -> bytes:
+        data = json.loads(super().to_bytes())
+        if self._outputs is not None:
+            data["genesis_outputs"] = self._outputs
+        return json.dumps(
+            data, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+        ).encode()
