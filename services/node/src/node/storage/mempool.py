@@ -56,6 +56,12 @@ class Mempool:
         rows = await self._db.execute(query)
         return tuple(PendingTransaction(tx_id, Transaction.from_dict(data)) for tx_id, data in rows)
 
+    async def get_ids(self, offset: int, limit: int) -> tuple[str, ...]:
+        ids = await self._db.scalars(
+            select(mempool.c.tx_id).order_by(literal_column("rowid")).offset(offset).limit(limit)
+        )
+        return tuple(ids)
+
     async def add(self, transaction: Transaction) -> PendingTransaction:
         tx_id = transaction.tx_id
         await self._db.execute(

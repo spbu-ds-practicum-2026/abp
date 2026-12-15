@@ -18,6 +18,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from node.mining_limits import MAX_MEMPOOL_TRANSACTION_BYTES
+from node.p2p.address import PeerAddress
 from node.storage.blocks import BlockStorage
 from node.storage.canonical import (
     canonical_blocks,
@@ -27,7 +28,7 @@ from node.storage.canonical import (
     utxos,
 )
 from node.storage.mempool import Mempool, rejected_transactions
-from node.storage.peers import PeerAddress, known_peers
+from node.storage.peers import known_peers
 
 MAX_UINT64 = (1 << 64) - 1
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
@@ -281,24 +282,47 @@ class NodeStore:
                 row.transaction for row in await Mempool(db).get_all(MAX_BLOCK_TRANSACTIONS)
             )
 
-    async def canonical_hashes(self) -> tuple[bytes, ...]:
+    async def pending_transaction(self, tx_id: str) -> Transaction | None:
         async with self._transaction() as db:
-            rows = await db.scalars(
-                select(canonical_blocks.c.block_hash).order_by(canonical_blocks.c.height)
+            row = await Mempool(db).get(tx_id)
+            return None if row is None else row.transaction
+
+    async def pending_transaction_ids(self, offset: int, limit: int) -> tuple[str, ...]:
+        async with self._transaction() as db:
+            return await Mempool(db).get_ids(offset, limit)
+
+    async def canonical_hashes_at(self, heights: list[int]) -> dict[int, bytes]:
+        async with self._transaction() as db:
+            rows = await db.execute(
+                select(canonical_blocks).where(canonical_blocks.c.height.in_(heights))
             )
-            return tuple(rows)
+            return {height: block_hash for height, block_hash in rows}
+
+    async def canonical_summary(self) -> tuple[bytes, int, bytes]:
+        async with self._transaction() as db:
+            genesis = await db.scalar(
+                select(canonical_blocks.c.block_hash).where(canonical_blocks.c.height == 0)
+            )
+            tip = (
+                await db.execute(
+                    select(canonical_blocks).order_by(canonical_blocks.c.height.desc()).limit(1)
+                )
+            ).one_or_none()
+            if genesis is None or tip is None:
+                raise RuntimeError("Вершина цепочки не инициализирована")
+            return genesis, tip.height, tip.block_hash
 
     async def get_known_peers(self) -> tuple[PeerAddress, ...]:
         async with self._transaction() as db:
-            rows = await db.execute(select(known_peers).order_by(known_peers.c.host, known_peers.c.port))
+            rows = await db.execute(
+                select(known_peers).order_by(known_peers.c.host, known_peers.c.port)
+            )
             return tuple(PeerAddress(**row) for row in rows.mappings())
 
     async def remember_peer(self, peer: PeerAddress) -> None:
         async with self._transaction(write=True) as db:
             await db.execute(
-                insert(known_peers)
-                .values(host=peer.host, port=peer.port)
-                .on_conflict_do_nothing()
+                insert(known_peers).values(host=peer.host, port=peer.port).on_conflict_do_nothing()
             )
 
     async def read_block(self, block_hash: bytes) -> Block | None:
@@ -308,26 +332,26 @@ class NodeStore:
     async def accept_peer_block(self, block: Block) -> bool:
         if block.header.height <= 0:
             raise ValueError("Peer block must follow genesis")
-        branch = [block]
-        parent_hash = bytes.fromhex(block.header.prev_hash)
-        while True:
-            parent = await self.read_block(parent_hash)
+        branch = []
+        candidate = block
+        while candidate.header.height > 0:
+            branch.append(candidate)
+            parent = await self.read_block(bytes.fromhex(candidate.header.prev_hash))
             if parent is None:
                 raise ValueError("Unknown block parent")
-            branch.append(parent)
-            if parent.header.height == 0:
-                break
-            if parent.header.height != branch[-2].header.height - 1:
+            if parent.header.height + 1 != candidate.header.height:
                 raise ValueError("Invalid block height")
-            parent_hash = bytes.fromhex(parent.header.prev_hash)
-        genesis_hashes = await self.canonical_hashes()
-        if not genesis_hashes or parent.block_hash != genesis_hashes[0]:
+            candidate = parent
+
+        genesis = candidate
+        if genesis.block_hash != (await self.canonical_hashes_at([0])).get(0):
             raise ValueError("Different genesis")
-        if parent.initial_utxos is None:
+        initial_utxos = genesis.initial_utxos
+        if initial_utxos is None:
             raise ValueError("Genesis has no initial state")
-        state = ChainState(parent, parent.initial_utxos)
+        state = ChainState(genesis, initial_utxos)
         validator = Blockchain(verify_ed25519)
-        for candidate in reversed(branch[:-1]):
+        for candidate in reversed(branch):
             update = validator.prepare_block(candidate, state)
             if update is None:
                 raise ValueError("Invalid branch")

@@ -1,15 +1,6 @@
-from dataclasses import dataclass
-
 from sqlalchemy import CheckConstraint, Column, Integer, Table, Text
 
 from node.storage.db import Base
-
-
-@dataclass(frozen=True)
-class PeerAddress:
-    host: str
-    port: int
-
 
 known_peers = Table(
     "known_peers",

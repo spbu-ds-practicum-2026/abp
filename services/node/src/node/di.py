@@ -8,6 +8,7 @@ from shard.service import shard_server
 from node.config import NodeConfig
 from node.grpc.mining_service import MiningService
 from node.grpc.service import NodeService
+from node.p2p.service import P2PService
 from node.storage.blocks import AllocationConfig, BlockStorage
 from node.store import NodeStore
 
@@ -39,6 +40,23 @@ class NodeProvider(Provider):
         store = NodeStore(block_storage)
         await store.initialize(self._config.genesis_difficulty_bits, self._config.genesis_file)
         return store
+
+    @provide(scope=Scope.APP)
+    async def p2p_service(self, store: NodeStore) -> AsyncIterator[P2PService]:
+        config = self._config
+        service = P2PService(
+            store,
+            config.p2p_host,
+            config.p2p_port,
+            config.advertised_peer,
+            config.seed_peers,
+            interval=config.p2p_interval,
+        )
+        await service.start()
+        try:
+            yield service
+        finally:
+            await service.close()
 
     grpc_service = provide(NodeService, scope=Scope.APP)
     mining_service = provide(MiningService, scope=Scope.APP)

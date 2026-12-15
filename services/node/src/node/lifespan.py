@@ -11,7 +11,6 @@ from node.grpc.mining_service import MiningService
 from node.grpc.server import NodeGrpcServer
 from node.grpc.service import NodeService
 from node.p2p.service import P2PService
-from node.store import NodeStore
 
 grpc_log = structlog.get_logger("node.grpc")
 node_log = structlog.get_logger("node")
@@ -40,17 +39,7 @@ async def node_lifespan(_app: FastAPI) -> AsyncIterator[None]:
                     "Mining API listening", address=f"{config.mining_host}:{config.mining_port}"
                 )
                 if config.p2p_port:
-                    if not config.p2p_advertise:
-                        raise ValueError("P2P_ADVERTISE is required when P2P is enabled")
-                    p2p = P2PService( # TODO: переместить в di. нет времени
-                        await container.get(NodeStore),
-                        config.p2p_host,
-                        config.p2p_port,
-                        config.p2p_advertise,
-                        config.p2p_seeds,
-                    )
-                    await p2p.start()
-                    stack.push_async_callback(p2p.close)
+                    await container.get(P2PService)
                     node_log.info("P2P listening", address=f"{config.p2p_host}:{config.p2p_port}")
                 yield
         finally:
