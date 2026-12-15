@@ -269,3 +269,43 @@ class NodeStore:
             return tuple(
                 row.transaction for row in await Mempool(db).get_all(MAX_BLOCK_TRANSACTIONS)
             )
+
+    async def canonical_hashes(self) -> tuple[bytes, ...]:
+        async with self._transaction() as db:
+            rows = await db.scalars(
+                select(canonical_blocks.c.block_hash).order_by(canonical_blocks.c.height)
+            )
+            return tuple(rows)
+
+    async def read_block(self, block_hash: bytes) -> Block | None:
+        payload = await self._blocks.read_block(block_hash)
+        return None if payload is None else Block.from_bytes(payload)
+
+    async def accept_peer_block(self, block: Block) -> bool:
+        if block.header.height <= 0:
+            raise ValueError("Peer block must follow genesis")
+        branch = [block]
+        parent_hash = bytes.fromhex(block.header.prev_hash)
+        while True:
+            parent = await self.read_block(parent_hash)
+            if parent is None:
+                raise ValueError("Unknown block parent")
+            branch.append(parent)
+            if parent.header.height == 0:
+                break
+            if parent.header.height != branch[-2].header.height - 1:
+                raise ValueError("Invalid block height")
+            parent_hash = bytes.fromhex(parent.header.prev_hash)
+        genesis_hashes = await self.canonical_hashes()
+        if not genesis_hashes or parent.block_hash != genesis_hashes[0]:
+            raise ValueError("Different genesis")
+        if parent.initial_utxos is None:
+            raise ValueError("Genesis has no initial state")
+        state = ChainState(parent, parent.initial_utxos)
+        validator = Blockchain(verify_ed25519)
+        for candidate in reversed(branch[:-1]):
+            update = validator.prepare_block(candidate, state)
+            if update is None:
+                raise ValueError("Invalid branch")
+            state = ChainState(candidate, update.utxos)
+        return await self.append_validated_block(block)
