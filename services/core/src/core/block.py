@@ -30,14 +30,14 @@ def calculate_merkle_root(
 
 
 @dataclass
-class BlockHeader():
-    height: int # Порядковый номер блока в цепочке 
+class BlockHeader:
+    height: int  # Порядковый номер блока в цепочке
     prev_hash: str
-    tx_root: str # Корень дерева Меркла транзакций
+    tx_root: str  # Корень дерева Меркла транзакций
     timestamp: int
     difficulty_bits: int
-    nonce: int 
-    version: int = 1 # Версия блока 
+    nonce: int
+    version: int = 1  # Версия блока
 
     def to_bytes(self) -> bytes:
         data = {
@@ -90,8 +90,7 @@ class Block:
         block_data = {
             "header": json.loads(self.header.to_bytes()),
             "transactions": [
-                json.loads(transaction.to_bytes())
-                for transaction in self.transactions
+                json.loads(transaction.to_bytes()) for transaction in self.transactions
             ],
         }
 
@@ -105,19 +104,20 @@ class Block:
         return block_text.encode("utf-8")
 
     @classmethod
-    def from_bytes(cls, payload: bytes) -> "Block":
+    def from_bytes(cls, payload: bytes) -> Block:
         """Восстановить блок из JSON, записанного методом to_bytes."""
+        # Неверная форма сетевого сообщения остаётся ValueError для вызывающего валидатора.
         try:
             data = json.loads(payload.decode("utf-8"))
         except (ValueError, RecursionError) as error:
             raise ValueError("Некорректный JSON блока") from error
         if not isinstance(data, dict):
-            raise ValueError("Блок должен быть JSON-объектом")
+            raise ValueError("Блок должен быть JSON-объектом")  # noqa: TRY004
 
         header = data.get("header")
         transactions = data.get("transactions")
         if not isinstance(header, dict) or not isinstance(transactions, list):
-            raise ValueError("Блок должен содержать заголовок и список транзакций")
+            raise ValueError("Блок должен содержать заголовок и список транзакций")  # noqa: TRY004
 
         integer_fields = ("version", "height", "timestamp", "difficulty_bits", "nonce")
         hash_fields = ("prev_hash", "tx_root")
@@ -143,12 +143,16 @@ class Block:
                     raise ValueError("Неверный начальный выход genesis-блока")
                 tx_id, index, recipient, amount = entry
                 if (
-                    not isinstance(tx_id, str) or len(tx_id) != 64
+                    not isinstance(tx_id, str)
+                    or len(tx_id) != 64
                     or any(char not in "0123456789abcdef" for char in tx_id)
-                    or type(index) is not int or index < 0
-                    or not isinstance(recipient, str) or len(recipient) != 64
+                    or type(index) is not int
+                    or index < 0
+                    or not isinstance(recipient, str)
+                    or len(recipient) != 64
                     or any(char not in "0123456789abcdef" for char in recipient)
-                    or type(amount) is not int or not 1 <= amount < 1 << 64
+                    or type(amount) is not int
+                    or not 1 <= amount < 1 << 64
                 ):
                     raise ValueError("Неверный начальный выход genesis-блока")
                 initial.add(tx_id, index, TxOutput(recipient, amount))
@@ -206,7 +210,9 @@ class GenesisBlock(Block):
             "initial_outputs": self._outputs,
         }
         header.tx_root = hashlib.sha256(
-            json.dumps(commitment, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+            json.dumps(
+                commitment, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            ).encode()
         ).hexdigest()
         self.header = header
         self.transactions = transactions

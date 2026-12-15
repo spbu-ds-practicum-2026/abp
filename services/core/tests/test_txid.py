@@ -18,8 +18,9 @@ class StringTxidTests(unittest.TestCase):
 
     def test_serialization_and_signing_preserve_original_hex_representation(self):
         unsigned = {
-            "inputs": [{"previous_tx_id": self.previous, "output_index": 0,
-                        "public_key": self.key.hex()}],
+            "inputs": [
+                {"previous_tx_id": self.previous, "output_index": 0, "public_key": self.key.hex()}
+            ],
             "outputs": [{"recipient": self.address, "amount": 10}],
         }
         # Ранее previous_tx_id был bytes и сериализовался через .hex().
@@ -52,8 +53,7 @@ class StringTxidTests(unittest.TestCase):
             state.apply(next_tx, verify)
 
     def test_merkle_hashes_raw_digests_not_hex_text(self):
-        txs = tuple(Transaction((), (TxOutput(self.address, 50),), height)
-                    for height in (1, 2, 3))
+        txs = tuple(Transaction((), (TxOutput(self.address, 50),), height) for height in (1, 2, 3))
         leaves = [hashlib.sha256(tx.to_bytes()).digest() for tx in txs]
         self.assertEqual(calculate_merkle_root(()), hashlib.sha256(b"").hexdigest())
         self.assertEqual(calculate_merkle_root(txs[:1]), txs[0].tx_id)

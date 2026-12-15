@@ -119,7 +119,9 @@ class Blockchain:
             raise ValueError("Корень Меркла не совпадает со списком транзакций")
         if not block.has_valid_proof():
             raise ValueError("Блок не прошёл Proof of Work")
-        if len({transaction.tx_id for transaction in block.transactions}) != len(block.transactions):
+        if len({transaction.tx_id for transaction in block.transactions}) != len(
+            block.transactions
+        ):
             raise ValueError("В блоке повторяющийся txId")
         if len(block.transactions) > MAX_BLOCK_TRANSACTIONS + 1:
             raise ValueError("Блок превышает лимит транзакций")
