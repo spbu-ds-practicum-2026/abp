@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from node.storage.canonical import CANONICAL_TABLES, CanonicalState
 from node.storage.db import Base, sqlite_engine
+from node.storage.peers import known_peers
 
 SHARD_RPC_CONFIG = json.dumps(
     {
@@ -257,6 +258,7 @@ class BlockStorage:
                     shard_pool,
                     allocation_policy,
                     block_index,
+                    known_peers,
                     *CANONICAL_TABLES,
                 ],
             )
