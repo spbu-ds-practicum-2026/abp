@@ -48,6 +48,9 @@ class NodeConfig:
     p2p_port: Port = 0
     p2p_advertise: str = ""
     p2p_seeds: str = ""
+    telemetry_url: str = ""
+    telemetry_id: str = ""
+    telemetry_token: str = field(default="", repr=False)
     p2p_interval: PositiveFinite = 5.0
     log: LogConfig = field(default_factory=LogConfig)
     advertised_peer: PeerAddress | None = field(init=False, default=None)

@@ -677,3 +677,47 @@ body.focus .canvas {
     min-height: 48px;
   }
 }
+
+.node-summary, .node-card {
+  padding: 22px;
+  overflow-wrap: anywhere;
+}
+#nodes .heading {
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 0;
+}
+#nodes p, #nodes dt, .node-stats {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 12px;
+}
+#nodeList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
+  gap: 18px;
+  margin-top: 18px;
+}
+.node-stats {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  background: #f4f7fe;
+  border-radius: 10px;
+  padding: 15px;
+  margin: 20px 0;
+}
+.node-stats strong {
+  display: block;
+  font-size: 23px;
+  color: var(--blue);
+  margin-top: 5px;
+}
+#nodes dd {
+  font: 13px/1.5 monospace;
+  margin: 4px 0 0;
+}
+@media (max-width: 600px) {
+  nav { gap: 14px; font-size: 12px; }
+}

@@ -20,6 +20,7 @@
       <nav>
         <button class="active" data-view="map">Граф сети</button
         ><button data-view="audit">Сверка данных</button>
+        <button data-view="nodes" id="nodesTab">Ноды P2P</button>
       </nav>
       <button id="remote">
         <span class="dot"></span> <span id="remoteLabel">Внешняя нода</span> ↗
@@ -115,6 +116,13 @@
         </div>
         <div id="transactions"></div>
         <div id="storage"></div>
+      </section>
+      <section id="nodes" hidden>
+        <article class="node-summary">
+          <div class="heading"><h1>Ноды P2P</h1><span id="liveStatus" class="badge">Подключение…</span></div>
+          <p id="liveHint">Ожидаем отчёты от нод…</p>
+        </article>
+        <div id="nodeList"></div>
       </section>
     </main>
     <dialog id="detail">

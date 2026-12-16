@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
@@ -11,6 +12,8 @@ from node.grpc.mining_service import MiningService
 from node.grpc.server import NodeGrpcServer
 from node.grpc.service import NodeService
 from node.p2p.service import P2PService
+from node.store import NodeStore
+from node.telemetry import report_nodes
 
 grpc_log = structlog.get_logger("node.grpc")
 node_log = structlog.get_logger("node")
@@ -38,9 +41,19 @@ async def node_lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 grpc_log.info(
                     "Mining API listening", address=f"{config.mining_host}:{config.mining_port}"
                 )
+                p2p = None
                 if config.p2p_port:
-                    await container.get(P2PService)
+                    p2p = await container.get(P2PService)
                     node_log.info("P2P listening", address=f"{config.p2p_host}:{config.p2p_port}")
-                yield
+                reporter = None
+                if config.telemetry_url:
+                    store = await container.get(NodeStore)
+                    reporter = asyncio.create_task(report_nodes(config, store, p2p))
+                try:
+                    yield
+                finally:
+                    if reporter:
+                        reporter.cancel()
+                        await asyncio.gather(reporter, return_exceptions=True)
         finally:
             node_log.info("node stopping")

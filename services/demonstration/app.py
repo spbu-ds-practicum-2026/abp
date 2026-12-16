@@ -18,6 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .network import rpc
 from .scenarios import Scenarios
+from .telemetry import Registry, router
 
 REMOTE = "node.pmwallet.m-xim.ru:443"
 CASES = {"1", "2", "2b", "3", "4", "all", "i1", "i2", "i3", "i4", "i5"}
@@ -160,6 +161,7 @@ class Console:
 
 @asynccontextmanager
 async def lifespan(app):
+    app.state.registry = Registry()
     console = app.state.console = Console()
     try:
         await console.reset()
@@ -173,6 +175,7 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
+app.include_router(router)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
 

@@ -118,6 +118,7 @@ document.querySelectorAll("[data-group]").forEach(
 );
 function show(v) {
   view = v;
+  $("nodes").hidden = v !== "nodes";
   $("map").hidden = v !== "map";
   $("audit").hidden = v !== "audit";
   document
@@ -134,7 +135,7 @@ for (const id of ["reset", "step", "stop"]) $(id).onclick = () => control(id);
 $("speed").onchange = (e) => control(e.target.value);
 $("expand").onclick = () => document.body.classList.toggle("focus");
 document.addEventListener("keydown", (e) => {
-  if ($("detail").open || e.target.matches("input,select")) return;
+  if (view !== "map" || $("detail").open || e.target.matches("input,select")) return;
   if (e.key === "Escape") document.body.classList.remove("focus");
   if (
     e.code === "Space" &&
@@ -507,3 +508,50 @@ $("remote").onclick = () => {
 cases();
 remote();
 setInterval(remote, 15000);
+
+function nodeCard(node) {
+  return `<article class="node-card">
+    <div class="heading">
+      <h2>${esc(node.id)}</h2>
+      <span class="badge ${node.online ? "live" : ""}">${node.online ? "В сети" : "Нет связи"}</span>
+    </div>
+    <p>${esc(node.address || "P2P выключен")} · отчёт ${node.age} с назад</p>
+    <div class="node-stats">
+      <div>Высота<strong>#${node.height}</strong></div>
+      <div>Мемпул<strong>${node.mempool}</strong></div>
+      <div>Известные пиры<strong>${node.peers.length}</strong></div>
+    </div>
+    <dl>
+      <dt>Вершина цепочки</dt><dd>${esc(node.tip)}</dd>
+      <dt>Genesis</dt><dd>${esc(node.genesis)}</dd>
+      <dt>Адреса известных пиров</dt><dd>${node.peers.map(esc).join(", ") || "—"}</dd>
+    </dl>
+  </article>`;
+}
+
+async function refreshNodes() {
+  const status = $("liveStatus");
+  try {
+    const response = await fetch("/api/nodes", { signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error();
+    const nodes = await response.json();
+    const online = nodes.filter((node) => node.online);
+    $("nodesTab").textContent = "Ноды P2P · " + online.length;
+    status.textContent = `В сети ${online.length} из ${nodes.length}`;
+    status.classList.toggle("live", online.length > 0);
+    $("liveHint").textContent = nodes.length
+      ? "После 15 секунд без отчёта нода отмечается как недоступная. Известные пиры могут быть отключены."
+      : "Нет отчётов. Запустите ноду с TELEMETRY_URL=" + location.origin;
+    $("nodeList").innerHTML = nodes.map(nodeCard).join("");
+  } catch {
+    $("nodesTab").textContent = "Ноды P2P";
+    status.classList.remove("live");
+    status.textContent = "Нет связи с сервером";
+    $("liveHint").textContent = "Повторяем подключение…";
+    $("nodeList").replaceChildren();
+  } finally {
+    setTimeout(refreshNodes, 2000);
+  }
+}
+if (location.hash === "#nodes") show("nodes");
+refreshNodes();
