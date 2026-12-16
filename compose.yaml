@@ -58,9 +58,6 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-    labels:
-      traefik.http.services.pmwallet-node-tyhlmg-12-web.loadbalancer.server.scheme: h2c
-      traefik.http.services.pmwallet-node-tyhlmg-12-websecure.loadbalancer.server.scheme: h2c
 
   miner:
     profiles: [mining]
