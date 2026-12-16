@@ -163,6 +163,22 @@ class Scenarios(Network):
             for r in self.nodes[n].snapshot(self.addresses, self.tx)["blocks"]
             if r["hash"] == digest
         )
+        for label, tx in self.tx.items():
+            if tx.tx_id in row["tx"] and row["main"]:
+                await self.event(
+                    n,
+                    n,
+                    "CONFIRMED",
+                    f"{label} включена в блок #{h} · первое подтверждение",
+                    "ok",
+                    txId=tx.tx_id,
+                )
+            if row["main"] and h >= 3:
+                status, count = await self.nodes[n].store.get_transaction_status(tx.tx_id)
+                if count == 3 and status.name == "FINALIZED":
+                    await self.event(
+                        n, n, "FINALIZED", f"{label} · три подтверждения", "ok", txId=tx.tx_id
+                    )
         await self.event(
             n,
             n + row["shard"],
@@ -335,6 +351,14 @@ class Scenarios(Network):
                 "Ошибка отката X",
             )
             await self.status(dst, "X", "REJECTED", 0)
+            await self.event(
+                dst,
+                dst,
+                "REJECTED",
+                "X отклонена · выход уже потрачен в T4. Три награды M2 исключены",
+                "warn",
+                txId=self.tx["X"].tx_id,
+            )
             await self.status(dst, "T4", "FINALIZED", 4)
         await self.audit((810, 110, 80), ["T4"])
 

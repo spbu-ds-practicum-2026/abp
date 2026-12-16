@@ -50,6 +50,7 @@ class Console:
         self.publish()
 
     async def record(self, src, dst, op, text, kind, data):
+        state = await asyncio.to_thread(self.lab.snapshot)
         self.events.append(
             {
                 "src": src,
@@ -61,7 +62,7 @@ class Console:
                 "time": time.time(),
             }
         )
-        self.state = await asyncio.to_thread(self.lab.snapshot)
+        self.state = state
         self.publish()
         if not self.lab.fast:
             await asyncio.sleep(0.95 / self.speed)

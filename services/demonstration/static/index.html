@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>PM Wallet · Лаборатория блокчейна</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 36 36" width="34">
+          <path
+            d="M18 1 34 10 18 19 2 10Z M2 14 16 22V35L2 27Z M20 22 34 14V27L20 35Z"
+            fill="currentColor"
+          /></svg
+        >PM Wallet
+      </div>
+      <nav>
+        <button class="active" data-view="map">Граф сети</button
+        ><button data-view="audit">Сверка данных</button>
+      </nav>
+      <button id="remote">
+        <span class="dot"></span> <span id="remoteLabel">Внешняя нода</span> ↗
+      </button>
+    </header>
+    <main>
+      <section id="map">
+        <div class="workspace">
+          <article class="canvas">
+            <div class="heading">
+              <h1>Топология сети</h1>
+              <span id="connection" class="badge">Подключение…</span>
+              <div class="tools">
+                <button id="minus" title="Уменьшить">−</button
+                ><button id="scale" title="Сбросить масштаб">100%</button
+                ><button id="plus" title="Увеличить">+</button
+                ><button
+                  id="expand"
+                  title="Полный экран"
+                  aria-label="Полный экран"
+                >
+                  ⛶
+                </button>
+              </div>
+            </div>
+            <div id="stage">
+              <svg
+                id="graph"
+                viewBox="0 0 940 500"
+                role="group"
+                aria-label="Компоненты сети"
+              ></svg>
+            </div>
+            <div class="legend">
+              <span><i></i>Узел</span><span><i></i>Майнер</span
+              ><span><i></i>Шард</span><span><i></i>Кошельки</span
+              ><button id="hint">Как читать граф?</button>
+            </div>
+            <div id="chain" hidden></div>
+            <div id="caption"></div>
+          </article>
+          <aside>
+            <div class="heading">
+              <h2>Сценарии</h2>
+              <span class="count" id="count">05</span>
+            </div>
+            <div class="switch">
+              <button class="active" data-group="e">Сквозные</button
+              ><button data-group="i">Интеграционные</button>
+            </div>
+            <div id="cases"></div>
+            <div id="description"></div>
+            <div class="launch">
+              <button id="play"></button
+              ><select id="speed" aria-label="Скорость">
+                <option>1x</option>
+                <option>2x</option>
+                <option>4x</option>
+                <option>8x</option>
+              </select>
+            </div>
+            <div id="actions">
+              <button id="step">Шаг →</button
+              ><button id="stop">Остановить</button>
+            </div>
+          </aside>
+        </div>
+        <article class="journal">
+          <div class="heading">
+            <h2>Журнал событий</h2>
+            <span class="count" id="total">0</span>
+            <div class="tools">
+              <button id="download">↓ JSON</button
+              ><button id="reset">↻ Сбросить стенд</button>
+            </div>
+          </div>
+          <div id="log"></div>
+        </article>
+      </section>
+      <section id="audit" hidden>
+        <div class="heading">
+          <h1>Сверка данных</h1>
+          <select id="owner" aria-label="Узел"></select>
+        </div>
+        <div id="summary"></div>
+        <div class="heading">
+          <h2>Поиск транзакции</h2>
+          <input
+            id="search"
+            placeholder="T1–T5, X или txId"
+            autocomplete="off"
+          />
+        </div>
+        <div id="transactions"></div>
+        <div id="storage"></div>
+      </section>
+    </main>
+    <dialog id="detail">
+      <div class="heading">
+        <h2 id="title"></h2>
+        <button id="close" aria-label="Закрыть">×</button>
+      </div>
+      <div id="body"></div>
+    </dialog>
+    <div id="toast" hidden></div>
+    <script src="graph.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
