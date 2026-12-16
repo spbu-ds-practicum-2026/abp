@@ -6,6 +6,14 @@ from dataclasses import dataclass
 from core.core_types import TXID
 
 
+def is_valid_address(address: object) -> bool:
+    return (
+        isinstance(address, str)
+        and len(address) == 64
+        and all(char in "0123456789abcdef" for char in address)
+    )
+
+
 @dataclass(frozen=True)
 class TxInput:
     previous_tx_id: TXID
@@ -197,6 +205,8 @@ class UTXOSet:
             raise ValueError("В транзакции нет выходов")
 
         for output in tx.outputs:
+            if not is_valid_address(output.recipient):
+                raise ValueError("Адрес получателя должен быть SHA-256 в нижнем hex-регистре")
             if type(output.amount) is not int or output.amount <= 0:
                 raise ValueError("Сумма каждого выхода должна быть положительным целым числом")
 
@@ -279,7 +289,7 @@ if __name__ == "__main__":
             ),
         ),
         outputs=(
-            TxOutput(recipient="debug-recipient", amount=7),
+            TxOutput(recipient=hashlib.sha256(b"debug-recipient").hexdigest(), amount=7),
             TxOutput(recipient=alice_address, amount=3),
         ),
     )

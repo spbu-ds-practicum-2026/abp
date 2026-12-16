@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 from .block import BLOCK_REWARD, MAX_BLOCK_TRANSACTIONS, Block, calculate_merkle_root
 from .core_types import TXID
-from .transaction import TxOutput, UTXOSet, VerifySignature
+from .transaction import TxOutput, UTXOSet, VerifySignature, is_valid_address
 
 type Outpoint = tuple[TXID, int]
 type BlockUndo = tuple[dict[Outpoint, TxOutput], ...]
@@ -141,11 +141,7 @@ class Blockchain:
         reward = coinbase.outputs[0]
         if type(reward.amount) is not int or reward.amount != self.block_reward:
             raise ValueError("Сумма coinbase должна равняться награде за блок")
-        if (
-            not isinstance(reward.recipient, str)
-            or len(reward.recipient) != 64
-            or any(char not in "0123456789abcdef" for char in reward.recipient)
-        ):
+        if not is_valid_address(reward.recipient):
             raise ValueError("Адрес майнера должен быть SHA-256 в нижнем hex-регистре")
 
         spent_by_transaction = []
