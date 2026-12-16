@@ -1,0 +1,214 @@
+"""Single-operator presentation server. Run with one worker on loopback."""
+
+import asyncio
+import json
+import logging
+import os
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+os.environ.setdefault("GRPC_DNS_RESOLVER", "native")
+
+import grpc
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .network import rpc
+from .scenarios import Scenarios
+
+REMOTE = "node.pmwallet.m-xim.ru:443"
+CASES = {"1", "2", "2b", "3", "4", "all", "i1", "i2", "i3", "i4", "i5"}
+
+
+class Console:
+    def __init__(self):
+        self.listeners = set()
+        self.speed = 1
+        self.task = None
+        self.gate = asyncio.Event()
+        self.gate.set()
+        self.step = False
+        self.events = []
+        self.case = ""
+        self.status = "ready"
+        self.state = {}
+
+    def publish(self):
+        for listener in self.listeners:
+            listener.set()
+
+    async def reset(self):
+        self.lab = Scenarios(self.record)
+        await self.lab.setup()
+        self.state = self.lab.snapshot()
+        self.events = []
+        self.status = "ready"
+        self.case = ""
+        self.publish()
+
+    async def record(self, src, dst, op, text, kind, data):
+        self.events.append(
+            {
+                "src": src,
+                "dst": dst,
+                "op": op,
+                "text": text,
+                "kind": kind,
+                "data": data,
+                "time": time.time(),
+            }
+        )
+        self.state = await asyncio.to_thread(self.lab.snapshot)
+        self.publish()
+        if not self.lab.fast:
+            await asyncio.sleep(0.95 / self.speed)
+        await self.gate.wait()
+        if self.step:
+            self.step = False
+            self.gate.clear()
+
+    async def execute(self, case):
+        try:
+            await self.lab.close()
+            if case == "reset":
+                await self.reset()
+                return
+            self.lab = Scenarios(self.record)
+            await self.lab.run(case)
+            self.status = "passed"
+        except Exception as e:
+            logging.getLogger(__name__).exception("Scenario failed")
+            self.status = "failed"
+            self.events.append(
+                {
+                    "src": "",
+                    "dst": "",
+                    "op": type(e).__name__,
+                    "text": str(e) or "Ошибка прогона",
+                    "kind": "error",
+                    "data": {},
+                    "time": time.time(),
+                }
+            )
+        finally:
+            self.publish()
+
+    async def control(self, action):
+        busy = self.task and not self.task.done()
+        if action in CASES or action == "reset":
+            if busy:
+                raise HTTPException(409, "Прогон уже идёт")
+            self.gate.set()
+            self.step = False
+            self.status = "running"
+            self.events = []
+            self.case = action
+            self.state = {}
+            self.task = asyncio.create_task(self.execute(action))
+        elif action in ("pause", "resume", "step") and busy:
+            self.step = action == "step"
+            if action == "pause":
+                self.gate.clear()
+            else:
+                self.gate.set()
+        elif action == "stop" and busy:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+            self.status = "stopped"
+        elif action in ("1x", "2x", "4x", "8x"):
+            self.speed = int(action[0])
+        else:
+            raise HTTPException(400, "Команда недоступна")
+        self.publish()
+
+    async def stream(self):
+        listener = asyncio.Event()
+        self.listeners.add(listener)
+        listener.set()
+        sent = None
+        cursor = 0
+        try:
+            while True:
+                try:
+                    await asyncio.wait_for(listener.wait(), 12)
+                except TimeoutError:
+                    yield ": heartbeat\n\n"
+                    continue
+                listener.clear()
+                reset = sent is not self.events
+                if reset:
+                    sent = self.events
+                    cursor = 0
+                frame = {
+                    "state": self.state,
+                    "status": self.status,
+                    "case": self.case,
+                    "paused": not self.gate.is_set() or self.step,
+                    "speed": self.speed,
+                    "reset": reset,
+                    "events": sent[cursor:],
+                }
+                cursor = len(sent)
+                yield "data: " + json.dumps(frame, ensure_ascii=False) + "\n\n"
+        finally:
+            self.listeners.discard(listener)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    console = app.state.console = Console()
+    try:
+        await console.reset()
+        async with grpc.aio.secure_channel(REMOTE, grpc.ssl_channel_credentials()) as channel:
+            app.state.client = rpc.NodeServiceStub(channel)
+            yield
+    finally:
+        if console.task and not console.task.done():
+            await console.control("stop")
+        await console.lab.close()
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+
+
+@app.get("/api/events")
+async def events():
+    return StreamingResponse(
+        app.state.console.stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/control/{action}")
+async def control(action: str, request: Request):
+    if request.headers.get("x-pm-demo") != "1":
+        raise HTTPException(403)
+    await app.state.console.control(action)
+    return {"ok": True}
+
+
+@app.get("/api/remote")
+async def remote(key: str = "00" * 32, tx: bool = False):
+    if len(key) != 64 or any(c not in "0123456789abcdef" for c in key.lower()):
+        raise HTTPException(422, "Ожидается 64 шестнадцатеричных символа")
+    try:
+        async with asyncio.timeout(5):
+            if tx:
+                r = await app.state.client.get_transaction_status(
+                    rpc.GetTransactionStatusRequest(tx_id=key.lower())
+                )
+                return {"status": r.status.name, "confirmations": r.confirmations}
+            r = await app.state.client.get_balance(
+                rpc.GetBalanceRequest(address=bytes.fromhex(key))
+            )
+            return {"balance": str(r.balance), "height": r.block_height}
+    except (TimeoutError, grpc.aio.AioRpcError) as e:
+        raise HTTPException(503, "Нет ответа от ноды по TLS") from e
+
+
+app.mount("/", StaticFiles(directory=Path(__file__).with_name("static"), html=True))
