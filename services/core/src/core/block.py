@@ -2,7 +2,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
-from .transaction import Transaction, TxOutput, UTXOSet
+from .transaction import Transaction, TxOutput, UTXOSet, is_valid_address
 
 BLOCK_REWARD = 50
 MAX_BLOCK_TRANSACTIONS = 100
@@ -148,9 +148,7 @@ class Block:
                     or any(char not in "0123456789abcdef" for char in tx_id)
                     or type(index) is not int
                     or index < 0
-                    or not isinstance(recipient, str)
-                    or len(recipient) != 64
-                    or any(char not in "0123456789abcdef" for char in recipient)
+                    or not is_valid_address(recipient)
                     or type(amount) is not int
                     or not 1 <= amount < 1 << 64
                 ):
@@ -186,19 +184,8 @@ class GenesisBlock(Block):
         *,
         initial_utxos: UTXOSet | None = None,
     ) -> None:
-        transactions: tuple[Transaction, ...] = ()
-        self._outputs: tuple[tuple[str, int, str, int], ...] | None = None
-        header = BlockHeader(
-            height=0,
-            prev_hash="0" * 64,
-            tx_root=calculate_merkle_root(transactions),
-            timestamp=timestamp,
-            difficulty_bits=difficulty_bits,
-            nonce=0,
-        )
         if initial_utxos is None:
-            super().__init__(header, transactions)
-            return
+            initial_utxos = UTXOSet()
         self._outputs = tuple(
             (tx_id, index, output.recipient, output.amount)
             for (tx_id, index), output in sorted(initial_utxos.outputs.items())
@@ -209,18 +196,23 @@ class GenesisBlock(Block):
             "max_block_txs": MAX_BLOCK_TRANSACTIONS,
             "initial_outputs": self._outputs,
         }
-        header.tx_root = hashlib.sha256(
+        tx_root = hashlib.sha256(
             json.dumps(
                 commitment, sort_keys=True, separators=(",", ":"), ensure_ascii=True
             ).encode()
         ).hexdigest()
-        self.header = header
-        self.transactions = transactions
+        self.header = BlockHeader(
+            height=0,
+            prev_hash="0" * 64,
+            tx_root=tx_root,
+            timestamp=timestamp,
+            difficulty_bits=difficulty_bits,
+            nonce=0,
+        )
+        self.transactions = ()
 
     @property
-    def initial_utxos(self) -> UTXOSet | None:
-        if self._outputs is None:
-            return None
+    def initial_utxos(self) -> UTXOSet:
         result = UTXOSet()
         for tx_id, index, recipient, amount in self._outputs:
             result.add(tx_id, index, TxOutput(recipient, amount))
@@ -228,8 +220,7 @@ class GenesisBlock(Block):
 
     def to_bytes(self) -> bytes:
         data = json.loads(super().to_bytes())
-        if self._outputs is not None:
-            data["genesis_outputs"] = self._outputs
+        data["genesis_outputs"] = self._outputs
         return json.dumps(
             data, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
         ).encode()

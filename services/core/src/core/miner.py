@@ -2,8 +2,7 @@ from asyncio import to_thread
 from time import time
 from typing import Protocol
 
-from .block import Block, BlockHeader, calculate_merkle_root
-from .blockchain import BLOCK_REWARD
+from .block import BLOCK_REWARD, MAX_BLOCK_TRANSACTIONS, Block, BlockHeader, calculate_merkle_root
 from .transaction import Transaction, TxOutput
 
 
@@ -39,7 +38,7 @@ class Miner:
             coinbase_height=parent.header.height + 1,
         )
         # Награда тоже входит в дерево Меркла и защищена Proof of Work блока.
-        transactions = (coinbase, *regular_transactions)
+        transactions = (coinbase, *regular_transactions[:MAX_BLOCK_TRANSACTIONS])
         header = BlockHeader(
             height=parent.header.height + 1,
             prev_hash=parent.block_hash.hex(),

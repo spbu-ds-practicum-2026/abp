@@ -125,6 +125,11 @@ class ReorganizationTests(unittest.IsolatedAsyncioTestCase):
         for block in (y1, y2, y3, y4):
             await replay.accept_block(block)
         self.assertEqual(self.store.tip_hash, y4.block_hash.hex())
+        initial_amount = sum(output.amount for output in self.initial.outputs.values())
+        self.assertEqual(
+            sum(output.amount for output in self.store.utxos.outputs.values()),
+            initial_amount + y4.header.height * self.chain.block_reward,
+        )
         self.assertEqual(self.store.utxos.outputs, replay_store.utxos.outputs)
         self.assertEqual(self.store.tx_index, replay_store.tx_index)
         self.assertEqual(self.store.main, replay_store.main)

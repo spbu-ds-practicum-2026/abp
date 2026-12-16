@@ -219,7 +219,7 @@ class ShardedStorageTests(unittest.IsolatedAsyncioTestCase):
                 inputs=(replace(tx_input, signature=private_key.sign(unsigned.signing_bytes())),),
             )
 
-        base = self.chain[0]
+        base = GenesisBlock(difficulty_bits=0, initial_utxos=initial)
         old_transfer, new_transfer = signed_transfer("01" * 32), signed_transfer("02" * 32)
         old_first = next_block(base, transfers=(old_transfer,))
         old_tip = next_block(old_first)
