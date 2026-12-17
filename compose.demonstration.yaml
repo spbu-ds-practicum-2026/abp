@@ -20,24 +20,3 @@ services:
       timeout: 3s
       retries: 5
       start_period: 15s
-
-  caddy:
-    profiles: [https]
-    image: caddy:2-alpine
-    restart: unless-stopped
-    depends_on:
-      demonstration:
-        condition: service_healthy
-    environment:
-      DEMO_DOMAIN: ${DEMO_DOMAIN:-obs.pmwallet.m-xim.ru}
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./services/demonstration/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-
-volumes:
-  caddy-data:
-  caddy-config:

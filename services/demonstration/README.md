@@ -8,8 +8,16 @@
 
 ### Сервер сайта
 
-1. Домен сайта по умолчанию — `obs.pmwallet.m-xim.ru`. Его можно изменить через `DEMO_DOMAIN`. Направьте DNS-запись домена на сервер. Для встроенного Caddy откройте TCP 80 и 443. Если у домена есть AAAA-запись, проверьте и IPv6.
-2. В корне репозитория задайте в `.env` свои значения. Укажите только имя хоста в нижнем регистре, без схемы, порта и пути. Для каждого секрета отдельно выполните `openssl rand -hex 32`. Не добавляйте `.env` в Git.
+Сервис Compose **`demonstration`** слушает HTTP на порту **8787**. HTTPS обслуживает внешний прокси.
+
+| Расположение прокси | Адрес сервиса |
+|---|---|
+| В общей сети Docker (по умолчанию `pmwallet-demo_default`) | `http://demonstration:8787` |
+| На хосте Docker | `http://127.0.0.1:8787` |
+
+Передавайте исходный `Host: obs.pmwallet.m-xim.ru` и заголовок `Authorization`. Для потока SSE на `/api/events` отключите буферизацию. Путь проверки доступности — `GET /health`. Переменная `DEMO_PUBLISH_PORT` меняет только порт на хосте.
+
+В корне репозитория задайте в `.env` свои значения. Укажите только имя хоста в нижнем регистре, без схемы, порта и пути. Для каждого секрета отдельно выполните `openssl rand -hex 32`. Не добавляйте `.env` в Git.
 
 ```dotenv
 DEMO_DOMAIN=obs.pmwallet.m-xim.ru
@@ -17,34 +25,14 @@ DEMO_PASSWORD=
 TELEMETRY_TOKEN=
 ```
 
-3. Запустите отдельный Compose-проект. При отсутствии секретов запуск блокируется. Caddy получит и будет обновлять сертификат, данные сертификатов сохранятся в Docker volume.
-
-```sh
-docker compose -f compose.demonstration.yaml --profile https up -d --build --wait
-docker compose -f compose.demonstration.yaml --profile https logs --tail=50
-```
-
-4. Откройте [мониторинг нод](https://obs.pmwallet.m-xim.ru/#nodes). Caddy автоматически перенаправляет запросы с HTTP на HTTPS. Пользователь **demo**, пароль из `DEMO_PASSWORD`. Вход через HTTP Basic защищает интерфейс, журнал, чтение отчётов и управление сценариями. Только `GET /health` доступен без авторизации. Для отправки отчёта требуется отдельный Bearer-токен. Сайт хранит снимки в памяти, после перезапуска они появляются при следующем отчёте.
-
-**Если HTTPS уже обслуживает другой прокси**, используйте команду без профиля `https`. Сайт будет доступен на `127.0.0.1:8787` сервера. При занятом порте задайте в `.env` переменную `DEMO_PUBLISH_PORT` и замените порт в настройках прокси.
+Запустите отдельный Compose-проект. При отсутствии секретов запуск блокируется.
 
 ```sh
 docker compose -f compose.demonstration.yaml up -d --build --wait
+docker compose -f compose.demonstration.yaml logs --tail=50
 ```
 
-Пример для существующего блока Nginx с TLS и `server_name`, совпадающим с `DEMO_DOMAIN`. Передавайте заголовок Authorization без замены, чтобы сайт принимал как Basic, так и Bearer. Отключите буферизацию для потока событий.
-
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:8787;
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header Authorization $http_authorization;
-    proxy_buffering off;
-    proxy_read_timeout 90s;
-    client_max_body_size 64k;
-}
-```
+После настройки HTTPS откройте [мониторинг нод](https://obs.pmwallet.m-xim.ru/#nodes). Пользователь **demo**, пароль из `DEMO_PASSWORD`. Для отправки отчётов ноды используют отдельный Bearer-токен.
 
 ### Сервер ноды
 
