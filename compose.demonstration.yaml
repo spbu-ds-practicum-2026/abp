@@ -6,7 +6,7 @@ services:
       target: demonstration
     restart: unless-stopped
     environment:
-      DEMO_DOMAIN: ${DEMO_DOMAIN:?Set DEMO_DOMAIN to the public hostname}
+      DEMO_DOMAIN: ${DEMO_DOMAIN:-obs.pmwallet.m-xim.ru}
       DEMO_PASSWORD: ${DEMO_PASSWORD:?Set a dashboard password}
       TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:?Set a separate telemetry token}
     ports:
@@ -29,7 +29,7 @@ services:
       demonstration:
         condition: service_healthy
     environment:
-      DEMO_DOMAIN: ${DEMO_DOMAIN:?Set DEMO_DOMAIN to the public hostname}
+      DEMO_DOMAIN: ${DEMO_DOMAIN:-obs.pmwallet.m-xim.ru}
     ports:
       - "80:80"
       - "443:443"
