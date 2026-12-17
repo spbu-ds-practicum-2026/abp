@@ -7,6 +7,7 @@
 - `services/miner/` — процесс майнинга в составе узла;
 - `services/shard/` — gRPC-сервис хранения тел блоков;
 - `services/client/` — Rust-клиент;
+- [Demonstration](services/demonstration/README.md#docker-и-публичный-домен) — стенд и мониторинг нод по HTTPS в Docker;
 - `services/core/` — Python Core-сервис;
 - `docs/` — техническая документация.
 

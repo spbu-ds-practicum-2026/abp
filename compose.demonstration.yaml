@@ -1,0 +1,43 @@
+name: pmwallet-demo
+services:
+  demonstration:
+    build:
+      context: .
+      target: demonstration
+    restart: unless-stopped
+    environment:
+      DEMO_DOMAIN: ${DEMO_DOMAIN:?Set DEMO_DOMAIN to the public hostname}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:?Set a dashboard password}
+      TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:?Set a separate telemetry token}
+    ports:
+      - "127.0.0.1:${DEMO_PUBLISH_PORT:-8787}:8787"
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8787/health', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
+  caddy:
+    profiles: [https]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      demonstration:
+        condition: service_healthy
+    environment:
+      DEMO_DOMAIN: ${DEMO_DOMAIN:?Set DEMO_DOMAIN to the public hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./services/demonstration/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:

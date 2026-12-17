@@ -54,6 +54,14 @@ COPY --from=install-node /opt/venv /opt/venv
 EXPOSE 8000 5051 5052
 CMD ["python", "-m", "node"]
 
+FROM runtime AS demonstration
+COPY --from=install-node /opt/venv /opt/venv
+COPY services/demonstration/ /app/services/demonstration/
+WORKDIR /app
+ENV DEMO_HOST=0.0.0.0 DEMO_PORT=8787 PYTHONDONTWRITEBYTECODE=1
+EXPOSE 8787
+CMD ["python", "-m", "services.demonstration"]
+
 FROM runtime AS miner
 COPY --from=install-miner /opt/venv /opt/venv
 STOPSIGNAL SIGINT

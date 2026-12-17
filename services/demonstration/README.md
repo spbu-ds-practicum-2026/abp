@@ -2,6 +2,76 @@
 
 Локальный микросервис для [плана защиты](../../docs/testplan.md). Работает на macOS и Linux с Python 3.14, использует окружение корневого workspace. Интерфейс обслуживает сам FastAPI. Сборка фронтенда, Node.js, Docker, внешний кошелёк и доступ в интернет для сценариев не нужны.
 
+## Docker и публичный домен
+
+Сайт и нода могут работать на разных серверах. Нода сама открывает исходящее HTTPS-соединение и отправляет снимки на `POST /api/nodes`. Для мониторинга не требуется выставлять в интернет порты gRPC, SQLite или P2P. Вкладка «Ноды P2P» показывает отчёты, интерактивные сценарии запускаются на отдельной сети внутри контейнера сайта.
+
+### Сервер сайта
+
+1. Направьте DNS-запись домена на сервер. Для встроенного Caddy откройте TCP 80 и 443. Если у домена есть AAAA-запись, проверьте и IPv6.
+2. В корне репозитория задайте в `.env` свои значения. Укажите только имя хоста в нижнем регистре, без схемы, порта и пути. Для каждого секрета отдельно выполните `openssl rand -hex 32`. Не добавляйте `.env` в Git.
+
+```dotenv
+DEMO_DOMAIN=demo.example.org
+DEMO_PASSWORD=
+TELEMETRY_TOKEN=
+```
+
+3. Запустите отдельный Compose-проект. При отсутствии секретов запуск блокируется. Caddy получит и будет обновлять сертификат, данные сертификатов сохранятся в Docker volume.
+
+```sh
+docker compose -f compose.demonstration.yaml --profile https up -d --build --wait
+docker compose -f compose.demonstration.yaml --profile https logs --tail=50
+```
+
+4. Откройте `https://demo.example.org/#nodes`, подставив свой домен. Пользователь **demo**, пароль из `DEMO_PASSWORD`. Вход через HTTP Basic защищает интерфейс, журнал, чтение отчётов и управление сценариями. Только `GET /health` доступен без авторизации. Для отправки отчёта требуется отдельный Bearer-токен. Сайт хранит снимки в памяти, после перезапуска они появляются при следующем отчёте.
+
+**Если HTTPS уже обслуживает другой прокси**, используйте команду без профиля `https`. Сайт будет доступен на `127.0.0.1:8787` сервера. При занятом порте задайте в `.env` переменную `DEMO_PUBLISH_PORT` и замените порт в настройках прокси.
+
+```sh
+docker compose -f compose.demonstration.yaml up -d --build --wait
+```
+
+Пример для существующего блока Nginx с TLS и `server_name`, совпадающим с `DEMO_DOMAIN`. Передавайте заголовок Authorization без замены, чтобы сайт принимал как Basic, так и Bearer. Отключите буферизацию для потока событий.
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_buffering off;
+    proxy_read_timeout 90s;
+    client_max_body_size 64k;
+}
+```
+
+### Сервер ноды
+
+В корневом `.env` на каждой машине укажите тот же домен, тот же токен и уникальный идентификатор. Пароль оператора на удалённой ноде не нужен.
+
+```dotenv
+DEMO_DOMAIN=demo.example.org
+TELEMETRY_TOKEN=
+TELEMETRY_ID=node-1
+```
+
+```sh
+docker compose up -d --build --wait node
+docker compose logs --tail=50 node
+```
+
+Compose формирует `TELEMETRY_URL=https://demo.example.org`. Код ноды сам добавляет `/api/nodes`. Явный `TELEMETRY_URL` имеет приоритет, например для нестандартного HTTPS-порта. Уберите старый `TELEMETRY_URL` при смене домена. Без обоих параметров отправка выключена. Если сайт и нода работают на одном сервере, можно использовать один `.env` и обе команды Compose. Для обращения ноды по домену DNS должен разрешаться и из контейнера.
+
+Проверьте доступность сайта и список отчётов с любой машины. Во второй команде curl запросит пароль оператора.
+
+```sh
+curl -fsS https://demo.example.org/health
+curl -fsS -u demo https://demo.example.org/api/nodes
+```
+
+Статус 401 у отправителя означает, что стоит проверить `TELEMETRY_TOKEN` с обеих сторон и передачу Authorization через прокси. При 400 проверьте Host и `DEMO_DOMAIN`. Если адрес меняется, обновите DNS и переменные на обеих сторонах, затем повторите команды запуска.
+
 ## Сайт и две ноды P2P
 
 После установки зависимостей выполните из корня репозитория
@@ -24,7 +94,7 @@ TELEMETRY_URL=http://127.0.0.1:8787 TELEMETRY_ID=alpha .venv/bin/python -m node
 
 Нода отправляет JSON на `POST /api/nodes` каждые 3 секунды и повторяет отправку после сбоев. Сайт читает `GET /api/nodes` каждые 2 секунды. Через 15 секунд без отчёта нода отмечается как недоступная, через 10 минут исчезает из списка. Сервер хранит в памяти до 256 последних состояний разных нод. Известные пиры могут быть отключены. Сценарии на вкладке «Граф сети» работают в отдельной сети.
 
-По умолчанию сервер принимает отчёты только с loopback. Для удалённых нод задайте одинаковый секрет `TELEMETRY_TOKEN` в окружении сервера и нод. Через HTTPS-прокси направляйте только `POST /api/nodes` на локальный сервер с заголовком `Host: 127.0.0.1`, сохраняя `Authorization` и `X-PM-Node`. Остальной интерфейс оставьте локальным. Токен защищает запись отчётов, управление стендом и чтение данных остаются без авторизации.
+При локальном запуске без DEMO_DOMAIN и TELEMETRY_TOKEN сервер принимает отчёты только с loopback. Не проксируйте этот режим в интернет. Для удалённых отправителей настройте публичный режим выше. При запуске ноды без Compose передайте TELEMETRY_URL с полным базовым HTTPS-адресом и TELEMETRY_TOKEN.
 
 ## Запуск только сайта
 
@@ -61,7 +131,7 @@ TELEMETRY_URL=http://127.0.0.1:8787 TELEMETRY_ID=alpha .venv/bin/python -m node
 ## Проверка
 
 ```sh
-.venv/bin/python -m unittest services.demonstration.test_demo services.demonstration.test_telemetry
+.venv/bin/python -m unittest services.demonstration.test_demo services.demonstration.test_telemetry services.demonstration.test_public
 .venv/bin/ruff check services/demonstration
 ```
 

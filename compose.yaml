@@ -33,7 +33,7 @@ services:
         condition: service_healthy
     environment:
       PMWALLET_CONFIG_FILE: /etc/pmwallet/node.toml
-      TELEMETRY_URL: ${TELEMETRY_URL:-}
+      TELEMETRY_URL: "${TELEMETRY_URL:-${DEMO_DOMAIN:+https://${DEMO_DOMAIN:-}}}"
       TELEMETRY_ID: ${TELEMETRY_ID:-}
       TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:-}
       P2P_PORT: *p2p-port

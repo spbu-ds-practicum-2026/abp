@@ -1,4 +1,4 @@
-"""Single-operator presentation server. Run with one worker on loopback."""
+"""Single-operator presentation server. Run one worker behind TLS or on loopback."""
 
 import asyncio
 import json
@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .access import OperatorAccess, public_domain
 from .network import rpc
 from .scenarios import Scenarios
 from .telemetry import Registry, router
@@ -176,7 +177,19 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(router)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+domain = public_domain()
+hosts = ["127.0.0.1", "localhost"]
+if domain:
+    hosts.append(domain)
+    app.add_middleware(OperatorAccess)
+else:
+    hosts.append("testserver")
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
 
 
 @app.get("/api/events")
