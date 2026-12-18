@@ -1,7 +1,7 @@
 import asyncio
 import json
 from bisect import bisect_right
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -206,6 +206,7 @@ class BlockStorage:
         self._engine = sqlite_engine(database_path)
         self._channels: dict[str, grpc.aio.Channel] = {}
         self.canonical = CanonicalState(self._engine, block_index, self.read_block)
+        self.on_shard_activity: Callable[[str, str, int, str], None] | None = None
 
     @property
     def engine(self) -> AsyncEngine:
@@ -384,6 +385,8 @@ class BlockStorage:
         await self._shard_for_endpoint(endpoint).PutBlock(
             PutBlockRequest(height=height, block_hash=block_hash, payload=block.to_bytes())
         )
+        if self.on_shard_activity:
+            self.on_shard_activity(endpoint, "PutBlock", height, block_hash.hex())
         async with self._engine.begin() as db:
             await db.execute(
                 insert(block_index)
@@ -405,4 +408,6 @@ class BlockStorage:
         response = await self._shard_for_endpoint(endpoint).GetBlock(
             GetBlockRequest(height=height, block_hash=block_hash)
         )
+        if self.on_shard_activity:
+            self.on_shard_activity(endpoint, "GetBlock", height, block_hash.hex())
         return response.payload
