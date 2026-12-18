@@ -386,7 +386,30 @@ class Scenarios(Network):
         await self.sync("N4", "N1")
         await self.audit((810, 130, 60), ["T1", "T2", "T3", "T4", "T5"])
 
+    async def node_membership(self):
+        await self.setup()
+        await self.transfer("T1", "N1", "A", "B", 100)
+        await self.mine(times=3)
+        await self.audit((900, 100, 0), ["T1"])
+        await self.partition("N3")
+        await self.event("N3", "N1", "Partition", "N3 отключён от P2P-сети; его локальная цепочка сохранена", "warn")
+        await self.mine(times=2)
+        check((await self.nodes["N3"].store.get_tip_header()).height == 3, "Изолированный N3 неожиданно обновился")
+        await self.event("N1", "N1", "ScenarioResult", "Сеть продолжила работу без N3: высота N1 и N2 — 5, N3 — 3", "ok")
+        await self.add("N4")
+        await self.event("N4", "N4", "NodeJoin", "Новый N4 запущен с genesis; теперь подключим его к сети")
+        await self.connect("N4", "N1")
+        await self.event("N4", "N1", "hello", "N4 подключён к N1 и запрашивает историю")
+        await self.sync("N4", "N1")
+        await self.mesh()
+        await self.event("N3", "N1", "hello", "N3 снова подключён; синхронизируем пропущенные блоки")
+        await self.sync("N3", "N1")
+        await self.audit((900, 100, 0), ["T1"])
+        await self.event("N1", "N1", "ScenarioResult", "Четыре ноды сошлись: вершина, UTXO, индекс и эмиссия проверены", "ok")
+
     async def run(self, case):
+        if case == "nodes":
+            return await self.node_membership()
         if case.startswith("i"):
             from .integration import CASES
 

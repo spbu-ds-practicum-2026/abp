@@ -32,6 +32,10 @@ const catalog = {
     "Подключение N4",
     "После T5 новый узел получит цепочку от N1. Сверим все пять переводов, вершины, UTXO и эмиссию.",
   ],
+  nodes: [
+    "Добавление и отключение нод",
+    "Отключим N3, продолжим добычу, подключим новый N4 и вернём N3. Сверим цепочку и данные всех четырёх нод.",
+  ],
   all: [
     "Сквозной прогон 1–4",
     "Один genesis и одна сеть от первого перевода до подключения N4. Отдельный вариант 2б запускается самостоятельно.",
@@ -142,7 +146,7 @@ const clientContact = computed(() => {
 const visibleLog = computed(() => activeLog.value.filter(event => logFilter.value === "all" ||
   (logFilter.value === "chain" && event.visual) ||
   (logFilter.value === "warnings" ? ["warn", "error"].includes(event.tone) : event.type === logFilter.value))
-  .slice(-120).reverse());
+  .slice().reverse());
 const model = computed(() => isPlan.value
   ? scenarioGraph(frame.value.state, labLog.value.at(-1), clientContact.value)
   : liveGraph(live.value, reports.value, checks.value.wallet));
@@ -207,6 +211,18 @@ const localChecks = computed(() => {
   return rows;
 });
 const labNodes = computed(() => Object.keys(frame.value.state.nodes || {}));
+const labEvidence = computed(() => {
+  const nodes = Object.values(frame.value.state.nodes || {});
+  if (!nodes.length) return null;
+  const same = field => nodes.every(node => JSON.stringify(node[field]) === JSON.stringify(nodes[0][field]));
+  const transactions = Object.entries(nodes[0].tx || {});
+  return {
+    tips: same("hash"),
+    outputs: same("outputs") && same("index"),
+    emission: nodes.every(node => node.total === node.genesis + node.rewards),
+    transactions: transactions.map(([name, tx]) => ({ name, status: tx.status, count: tx.count, hits: tx.hits.length })),
+  };
+});
 
 function notify(message) {
   notice.value = message;
@@ -515,8 +531,8 @@ onBeforeUnmount(() => {
         <label class="field-label" for="case">Сценарий</label>
         <select id="case" v-model="selected" :disabled="busy || Boolean(pending)">
           <optgroup label="Сквозные">
-              <option v-for="key in ['1', '2', '2b', '3', '4', 'all']" :key="key" :value="key">
-                {{ key === 'all' ? '' : (key === '2b' ? '2б' : key) + '. ' }}{{ catalog[key][0] }}
+              <option v-for="key in ['1', '2', '2b', '3', '4', 'nodes', 'all']" :key="key" :value="key">
+                {{ ['all', 'nodes'].includes(key) ? '' : (key === '2b' ? '2б' : key) + '. ' }}{{ catalog[key][0] }}
               </option>
           </optgroup>
           <optgroup label="Интеграционные">
@@ -530,9 +546,10 @@ onBeforeUnmount(() => {
             <ui-icon :name="busy && !frame.paused ? 'pause' : 'play'"></ui-icon>
             {{ busy ? (frame.paused ? 'Продолжить' : 'Пауза') : 'Запустить сценарий' }}
           </button>
-          <select v-if="isLab" aria-label="Скорость сценария" :value="frame.speed + 'x'" :disabled="Boolean(pending)" @change="control($event.target.value)">
+          <label v-if="isLab" class="speed-control">Скорость
+          <select aria-label="Скорость сценария" :value="frame.speed + 'x'" :disabled="Boolean(pending)" @change="control($event.target.value)">
             <option v-for="speed in [1, 2, 4, 8]" :key="speed">{{ speed }}x</option>
-          </select>
+          </select></label>
         </div>
         <div v-if="busy" class="toolbar">
           <button v-if="isLab" type="button" class="button grow" :disabled="!frame.paused || Boolean(pending)" @click="control('step')">
@@ -554,6 +571,19 @@ onBeforeUnmount(() => {
           :disabled="Boolean(pending) || connection !== 'open'" @click="control(selected, true)">
           <ui-icon name="skip-forward" /> Начать по шагам
         </button>
+        <p v-if="isLab && busy" class="muted small plan-note">{{ frame.paused ? 'Нажимайте «Шаг», чтобы переходить к следующему событию.' : 'Поставьте сценарий на паузу для просмотра по шагам.' }}</p>
+        <section v-if="labEvidence" class="lab-evidence" aria-label="Наблюдения за цепочкой">
+          <h3>Состояние цепочки</h3>
+          <p class="muted small">Снимок {{ labNodes.length }} нод; во время разделения сети расхождение ожидаемо.</p>
+          <div class="check-row" v-for="[label, ok] in [['Вершины совпадают', labEvidence.tips], ['UTXO и индекс совпадают', labEvidence.outputs], ['Эмиссия сходится', labEvidence.emission]]" :key="label">
+            <span>{{ label }}</span><span class="check-result" :class="ok ? 'pass' : 'warn'">{{ ok ? 'Да' : 'Нет' }}</span>
+          </div>
+          <p v-if="labEvidence.transactions.length" class="muted small">Транзакции на {{ labNodes[0] }}</p>
+          <div v-for="tx in labEvidence.transactions" :key="tx.name" class="check-row">
+            <span>{{ tx.name }} · {{ operations[tx.status] || tx.status }}</span><span>{{ tx.count }} подтв. · {{ tx.hits }} в блоках</span>
+          </div>
+          <button type="button" class="text-button" @click="inspectAudit">Открыть данные всех нод</button>
+        </section>
         <p v-if="automatic" class="muted small plan-note">Прогон использует отдельный genesis и собственные ноды, майнеры и шарды.</p>
       </div>
       <div v-else class="controls-content">

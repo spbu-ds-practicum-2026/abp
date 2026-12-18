@@ -28,7 +28,7 @@ from .scenarios import Scenarios
 from .telemetry import Registry, router
 
 REMOTE = "node.pmwallet.m-xim.ru:443"
-CASES = {"1", "2", "2b", "3", "4", "all", "i1", "i2", "i3", "i4", "i5"}
+CASES = {"1", "2", "2b", "3", "4", "all", "nodes", "i1", "i2", "i3", "i4", "i5"}
 
 
 class Console:

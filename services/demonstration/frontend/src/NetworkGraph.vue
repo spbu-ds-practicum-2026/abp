@@ -73,6 +73,7 @@ function flowEdge(link, packets = []) {
     data: {
       arc,
       motion: !props.paused && !reducedMotion.value,
+      showLabel: packets.some(packet => packet.id === [...activity.keys()].at(-1)),
       packets: packets.map(packet => ({ ...packet, reverse: packet.src !== src })),
     },
     style: {
@@ -101,7 +102,7 @@ const runActors = computed(() => new Set(props.run?.actors));
 
 function pulse(event, speed) {
   if (!event.visual || !event.src || !event.dst) return;
-  if (activity.size >= 24) {
+  if (activity.size >= 8) {
     const [oldest, packet] = activity.entries().next().value;
     clearTimeout(packet.timer);
     activity.delete(oldest);

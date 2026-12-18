@@ -35,6 +35,28 @@ class TestDemo(unittest.IsolatedAsyncioTestCase):
     async def test_e2e(self):
         await self.exercise("all")
 
+    async def test_node_membership(self):
+        observations = []
+        lab = None
+
+        async def record(src, dst, op, text, kind, data):
+            if op in ("Partition", "NodeJoin", "ScenarioResult"):
+                observations.append((op, text, lab.snapshot()))
+
+        lab = Scenarios(record)
+        self.addAsyncCleanup(lab.close)
+        await lab.run("nodes")
+        partition = next(state for op, _, state in observations if op == "Partition")
+        self.assertFalse(any("N3" in pair for pair in partition["links"]))
+        isolated = next(state for op, text, state in observations if "продолжила работу" in text)
+        self.assertEqual([isolated["nodes"][n]["height"] for n in ("N1", "N2", "N3")], [5, 5, 3])
+        joined = next(state for op, _, state in observations if op == "NodeJoin")
+        self.assertEqual(joined["nodes"]["N4"]["height"], 0)
+        nodes = lab.snapshot()["nodes"]
+        self.assertEqual(len(nodes), 4)
+        self.assertEqual(len({n["hash"] for n in nodes.values()}), 1)
+        self.assertTrue(all(n["tx"]["T1"]["status"] == "FINALIZED" for n in nodes.values()))
+
     async def test_i1(self):
         await self.exercise("i1")
 

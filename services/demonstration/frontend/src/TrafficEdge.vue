@@ -17,9 +17,10 @@ const props = defineProps({
 });
 
 // Vue Flow keeps path geometry in sync with its viewport and connection handles.
-const path = computed(() => (props.data.arc
+const geometry = computed(() => props.data.arc
   ? getSmoothStepPath({ ...props, offset: 32, borderRadius: 16 })
-  : getStraightPath(props))[0]);
+  : getStraightPath(props));
+const path = computed(() => geometry.value[0]);
 const started = new WeakSet();
 function start(animation) {
   if (!animation?.beginElement || started.has(animation)) return;
@@ -32,6 +33,11 @@ function start(animation) {
   <BaseEdge :id="id" :path="path" :interaction-width="0" :style="style" />
   <g v-if="data.packets.length" aria-hidden="true" class="traffic-overlay">
     <path :d="path" fill="none" :stroke="data.packets.at(-1).visual.color" class="traffic-route" />
+    <g v-if="data.showLabel" :transform="`translate(${geometry[1]}, ${geometry[2] - 10})`">
+      <rect :x="-(data.packets.at(-1).title.length * 3.8 + 8)" y="-15"
+        :width="data.packets.at(-1).title.length * 7.6 + 16" height="22" rx="5" class="traffic-label-bg" />
+      <text text-anchor="middle" class="traffic-label">{{ data.packets.at(-1).title }}</text>
+    </g>
     <template v-if="data.motion">
       <g v-for="packet in data.packets" :key="packet.id" class="traffic-packet"
         :data-packet="packet.visual.mark" :fill="packet.visual.color">

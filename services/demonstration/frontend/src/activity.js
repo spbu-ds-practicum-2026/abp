@@ -37,6 +37,7 @@ const operations = {
   inventory: ["Обмен мемпулами", "transfer", "POOL"],
   GetBalance: ["Сверка балансов", "state", "CHECK"],
   Restart: ["Перезапуск узла", "state", "NODE"],
+  NodeJoin: ["Добавление ноды", "state", "NODE"],
   Retry: ["Повтор операции", "storage", "RETRY"],
 };
 
