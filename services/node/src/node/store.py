@@ -314,6 +314,16 @@ class NodeStore:
             raise OverflowError("Баланс превышает диапазон uint64")
         return balance, height
 
+    async def get_chain_addresses(self) -> dict[str, int]:
+        """Return balances represented by the current canonical UTXO set."""
+        async with self._transaction() as db:
+            rows = await db.execute(select(utxos.c.recipient, utxos.c.amount))
+            balances: dict[str, int] = {}
+            for recipient, amount in rows:
+                address = recipient.hex()
+                balances[address] = balances.get(address, 0) + int.from_bytes(amount)
+        return balances
+
     async def prepare_transaction(
         self,
         public_key: bytes,
