@@ -135,6 +135,7 @@ celerybeat.pid
 
 # Environments
 .env
+.env.obs
 .envrc
 /wallet*.key
 .venv

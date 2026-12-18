@@ -8,6 +8,7 @@
 - `services/shard/` — gRPC-сервис хранения тел блоков;
 - `services/client/` — Rust-клиент;
 - `services/core/` — Python Core-сервис;
+- `services/obs/` — сервер и интерфейс панели наблюдения;
 - `docs/` — техническая документация.
 
 ## Предварительные требования
@@ -31,6 +32,8 @@ uv sync --locked --all-packages
 
 Корневой `compose.yaml` запускает ноду с P2P и отдельный шард. Нода сохраняет адреса найденных пиров в SQLite. Настройки стенда описаны в разделе [«Обмен между узлами»](services/node/README.md#обмен-между-узлами).
 
+При необходимости скопируй `.env.example` в `.env` и измени настройки.
+
 ```bash
 docker compose up --build --wait
 ```
@@ -48,15 +51,20 @@ Rust-типы клиента генерируются при Cargo build
 
 ## Граф сети и тестовый перевод
 
-Docker собирает интерфейс и сервер командой
-`docker compose -f compose.obs.yaml up -d --build` с настройками
-из `.env.example`. Для локального запуска нужны Node.js 22.12+ и Python-окружение
+Для Docker скопируй `.env.obs.example` в `.env.obs`, задай независимые значения
+`DEMO_PASSWORD` и `TELEMETRY_TOKEN`, затем запусти:
+
+```bash
+docker compose --env-file .env.obs -f compose.obs.yaml up -d --build
+```
+
+Для локального запуска нужны Node.js 22.12+ и Python-окружение
 репозитория.
 
 ```bash
 npm --prefix services/obs/frontend ci
 npm --prefix services/obs/frontend run build
-uv run python -m obs
+uv run --locked --package obs python -m obs
 ```
 
 Панель доступна на `http://127.0.0.1:8787`. При разработке интерфейса
@@ -68,7 +76,7 @@ uv run python -m obs
 Проверить их можно из корня репозитория:
 
 ```bash
-uv run python -m unittest discover -s services/obs/backend/tests -t .
+uv run --locked --package obs python -m unittest discover -s services/obs/backend/tests -t .
 npm --prefix services/obs/frontend test
 ```
 
