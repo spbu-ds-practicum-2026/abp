@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import Iterable
 from contextlib import suppress
+from math import isfinite
 from typing import TypedDict, TypeGuard
 
 import grpc
@@ -12,6 +13,7 @@ from core.transaction import Transaction
 
 from node.p2p.address import MAX_PEERS, PeerAddress
 from node.p2p.session import (
+    INVENTORY_PAGE_SIZE,
     IO_TIMEOUT,
     MAX_FRAME,
     Link,
@@ -25,7 +27,6 @@ from node.store import NodeStore, TransactionStatus
 
 log = structlog.get_logger("node.p2p")
 PROTOCOL_VERSION = 1
-INVENTORY_PAGE_SIZE = 1024
 MAX_LOCATOR_HEIGHTS = 64
 MAX_SQLITE_INTEGER = (1 << 63) - 1
 
@@ -63,12 +64,15 @@ class P2PService:
         seeds: Iterable[PeerAddress] = (),
         *,
         interval: float = 5.0,
+        mempool_interval: float = 30.0,
     ) -> None:
         self.store = store
         self.host = host
         self.port = port
         self.advertised_peer = advertise
         self.interval = interval
+        self.mempool_interval = mempool_interval
+        self._discovered = asyncio.Event()
         self.peers = set(seeds)
         self.server: asyncio.Server | None = None
         self._sync_task: asyncio.Task[None] | None = None
@@ -126,6 +130,12 @@ class P2PService:
                 return
             await self.store.remember_peer(peer)
             self.peers.add(peer)
+            self._discovered.set()
+
+    def _announce_peer(self, peer: PeerAddress) -> None:
+        for address, session in self.sessions.items():
+            if address != peer and session.remote_interval is not None:
+                session.announce_peer(peer)
 
     async def _hello(self) -> HelloMessage:
         genesis, height, tip = await self.store.canonical_summary()
@@ -172,8 +182,12 @@ class P2PService:
                 and hello["address"]
             ):
                 peer = PeerAddress.parse(hello["address"], self.port)
-                await send(writer, {**local, "stream": True})
-                await self._session(reader, writer, peer, height, outgoing=False)
+                await send(
+                    writer, {**local, "stream": True, "mempool_interval": self.mempool_interval}
+                )
+                await self._session(
+                    reader, writer, peer, height, hello.get("mempool_interval"), outgoing=False
+                )
                 return
             await send(writer, local)
             while True:
@@ -224,17 +238,21 @@ class P2PService:
                 if block is None:
                     raise ProtocolError("Requested block is unavailable")
                 return {"block": json.loads(block.to_bytes())}
-            case "inventory":
+            case "inventory" | "GetMempool":
                 offset = request.get("offset")
                 if not _is_index(offset):
                     raise ProtocolError("Invalid inventory offset")
-                return {
-                    "ids": await self.store.pending_transaction_ids(offset, INVENTORY_PAGE_SIZE)
-                }
-            case "transaction":
+                ids = await self.store.pending_transaction_ids(offset, INVENTORY_PAGE_SIZE)
+                if request["type"] == "GetMempool":
+                    return {"type": "MempoolInv", "reply": True, "ids": ids}
+                return {"ids": ids}
+            case "transaction" | "GetTxs":
                 tx_id = request.get("id")
                 tx = await self.store.pending_transaction(tx_id) if isinstance(tx_id, str) else None
-                return {"transaction": None if tx is None else json.loads(tx.to_bytes())}
+                data = None if tx is None else json.loads(tx.to_bytes())
+                if request["type"] == "GetTxs":
+                    return {"type": "Txs", "reply": True, "transaction": data}
+                return {"transaction": data}
             case _:
                 raise ProtocolError("Unknown P2P message")
 
@@ -246,7 +264,9 @@ class P2PService:
                 task = asyncio.create_task(self._sync(peer))
                 self._outgoing[peer] = task
                 task.add_done_callback(lambda _, p=peer: self._outgoing.pop(p, None))
-            await asyncio.sleep(self.interval)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._discovered.wait(), self.interval)
+            self._discovered.clear()
 
     async def _session(
         self,
@@ -254,11 +274,18 @@ class P2PService:
         writer: asyncio.StreamWriter,
         peer: PeerAddress,
         height: int,
+        remote_interval: object,
         *,
         outgoing: bool,
     ) -> None:
         if peer == self.advertised_peer:
             return
+        if remote_interval is not None and (
+            type(remote_interval) not in (float, int)
+            or not 0 < remote_interval
+            or not isfinite(remote_interval)
+        ):
+            raise ProtocolError("Invalid announcement interval")
         previous = self.sessions.get(peer)
         if previous:
             # Simultaneous dials must pick the same TCP connection at both ends.
@@ -266,8 +293,10 @@ class P2PService:
             if previous.outgoing == outgoing or outgoing != prefer_outgoing:
                 return
             previous.writer.close()
-        session = Session(reader, writer, self, outgoing)
+        session = Session(reader, writer, self, outgoing, remote_interval)
         self.sessions[peer] = session
+        if not previous:
+            self._announce_peer(peer)
         log.info("P2P stream connected", peer=str(peer), outgoing=outgoing)
         try:
             await session.run(height)
@@ -283,11 +312,20 @@ class P2PService:
             )
             try:
                 local = await self._hello()
-                await send(writer, {**local, "stream": bool(local["address"])})
+                await send(
+                    writer,
+                    {
+                        **local,
+                        "stream": bool(local["address"]),
+                        "mempool_interval": self.mempool_interval,
+                    },
+                )
                 hello = await receive(reader)
                 height = await self._check_peer_hello(hello, local["genesis"])
                 if hello.get("stream") is True and local["address"]:
-                    await self._session(reader, writer, peer, height, outgoing=True)
+                    await self._session(
+                        reader, writer, peer, height, hello.get("mempool_interval"), outgoing=True
+                    )
                 else:
                     await self.synchronize(Link(reader, writer), height)
             finally:
@@ -305,7 +343,9 @@ class P2PService:
         _, local, _ = await self.store.canonical_summary()
         if height > local:
             await self._sync_blocks(link, local, height)
-        await self._sync_transactions(link)
+        if not link.remote_interval or not link.initialized:
+            await self._sync_transactions(link)
+            link.initialized = True
 
     async def _accept_block(self, link: Link, block: Block) -> None:
         link.seen(block)
@@ -364,15 +404,23 @@ class P2PService:
     async def _sync_transactions(self, link: Link) -> None:
         offset = 0
         while True:
-            ids = (await link.request({"type": "inventory", "offset": offset})).get("ids")
+            kind = "GetMempool" if link.remote_interval else "inventory"
+            page = await link.request({"type": kind, "offset": offset})
+            if link.remote_interval and page.get("type") != "MempoolInv":
+                raise ProtocolError("Invalid inventory reply")
+            ids = page.get("ids")
             if not isinstance(ids, list) or len(ids) > INVENTORY_PAGE_SIZE:
                 raise ProtocolError("Invalid inventory")
-            for tx_id in ids:
-                if isinstance(tx_id, str):
-                    await self._fetch_transaction(link, tx_id)
+            await self.consume_inventory(link, ids)
             if len(ids) < INVENTORY_PAGE_SIZE:
                 return
             offset += len(ids)
+
+    async def consume_inventory(self, link: Link, ids: list[object]) -> None:
+        for tx_id in ids:
+            if not isinstance(tx_id, str) or len(tx_id) != 64:
+                raise ProtocolError("Invalid transaction id")
+            await self._fetch_transaction(link, tx_id)
 
     async def _sync_transaction(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, tx_id: str
@@ -393,7 +441,12 @@ class P2PService:
         ):
             return
 
-        response = await link.request({"type": "transaction", "id": tx_id})
+        kind = "GetTxs" if link.remote_interval else "transaction"
+        response = await link.request({"type": kind, "id": tx_id})
+        if link.remote_interval and response.get("type") != "Txs":
+            raise ProtocolError("Invalid transaction reply")
+        if link.remote_interval:
+            log.debug("Txs", tx_id=tx_id, found=response.get("transaction") is not None)
         if "transaction" not in response:
             raise ProtocolError("Invalid transaction response")
         data = response["transaction"]

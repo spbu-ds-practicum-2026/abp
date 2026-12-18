@@ -40,6 +40,7 @@ services:
       P2P_ADVERTISE: ${P2P_ADVERTISE-node}
       P2P_SEEDS: ${P2P_SEEDS:-}
       P2P_INTERVAL: ${P2P_INTERVAL:-5}
+      P2P_MEMPOOL_INTERVAL: ${P2P_MEMPOOL_INTERVAL:-30}
     configs:
       - source: node-config
         target: /etc/pmwallet/node.toml

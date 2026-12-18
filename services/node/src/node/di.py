@@ -55,6 +55,7 @@ class NodeProvider(Provider):
             config.advertised_peer,
             config.seed_peers,
             interval=config.p2p_interval,
+            mempool_interval=config.p2p_mempool_interval,
         )
         await service.start()
         try:

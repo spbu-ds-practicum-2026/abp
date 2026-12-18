@@ -7,12 +7,16 @@ from collections.abc import Mapping
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
+import structlog
 from core.block import Block
 from core.transaction import Transaction
 
 if TYPE_CHECKING:
+    from .address import PeerAddress
     from .service import P2PService
 
+log = structlog.get_logger("node.p2p")
+INVENTORY_PAGE_SIZE = 1024
 MAX_FRAME = 8 * 1024 * 1024
 IO_TIMEOUT = 10
 FRAME_HEADER = struct.Struct("!I")
@@ -52,6 +56,8 @@ class Link:
 
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self.reader, self.writer = reader, writer
+        self.remote_interval: float | None = None
+        self.initialized = False
 
     async def request(self, message: Message) -> Message:
         await send(self.writer, message)
@@ -70,13 +76,17 @@ class Session(Link):
         writer: asyncio.StreamWriter,
         service: P2PService,
         outgoing: bool,
+        remote_interval: float | None,
     ):
         super().__init__(reader, writer)
         self.service = service
+        self.remote_interval = remote_interval
+        self._pull_pending = False
+        self._last_inventory = asyncio.get_running_loop().time()
         self.outgoing = outgoing
         self._response: asyncio.Future[Message] | None = None
         self._inbox: asyncio.Queue[Message] = asyncio.Queue(64)
-        self._outbox: asyncio.Queue[Block | Transaction] = asyncio.Queue(64)
+        self._outbox: asyncio.Queue[Block | Transaction | Message] = asyncio.Queue(64)
         self._known: dict[str, None] = {}
         self._pong = asyncio.Event()
         self._sequence = 0
@@ -101,9 +111,46 @@ class Session(Link):
         self.seen(item)
         self._outbox.put_nowait(item)
 
+    def announce_peer(self, peer: PeerAddress) -> None:
+        # Periodic peer discovery covers a dropped hint on a congested link.
+        if not self._outbox.full():
+            self._outbox.put_nowait({"type": "NewPeer", "address": str(peer)})
+
+    def request_mempool(self) -> None:
+        # Serialize pulls with all other requests on this link.
+        if self.initialized and not self._pull_pending and not self._inbox.full():
+            self._pull_pending = True
+            self._inbox.put_nowait({"type": "pull"})
+
+    async def _announce(self) -> None:
+        while True:
+            await asyncio.sleep(self.service.mempool_interval)
+            offset = 0
+            while True:
+                ids = await self.service.store.pending_transaction_ids(offset, INVENTORY_PAGE_SIZE)
+                await send(self.writer, {"type": "MempoolInv", "ids": ids})
+                log.debug("MempoolInv", peer=self.writer.get_extra_info("peername"), ids=ids)
+                if len(ids) < INVENTORY_PAGE_SIZE:
+                    break
+                offset += len(ids)
+
+    async def _watch_inventory(self) -> None:
+        assert self.remote_interval is not None
+        clock = asyncio.get_running_loop()
+        while True:
+            await asyncio.sleep(
+                max(0, self._last_inventory + 2 * self.remote_interval - clock.time())
+            )
+            if clock.time() - self._last_inventory >= 2 * self.remote_interval:
+                self.request_mempool()
+                self._last_inventory = clock.time()
+
     async def request(self, message: Message) -> Message:
-        # Only the worker initiates requests. Notifications always carry a type,
-        # responses never do, so a push cannot be mistaken for a reply.
+        # One outstanding request. Typed replies are marked to disambiguate pushes.
+        if message["type"] in ("GetMempool", "GetTxs"):
+            log.debug(
+                "Requesting mempool data", peer=self.writer.get_extra_info("peername"), **message
+            )
         self._response = asyncio.get_running_loop().create_future()
         try:
             await send(self.writer, message)
@@ -114,6 +161,9 @@ class Session(Link):
     async def _write(self) -> None:
         while True:
             item = await self._outbox.get()
+            if isinstance(item, dict):
+                await send(self.writer, item)
+                continue
             kind = "push_block" if isinstance(item, Block) else "push_tx"
             await send(self.writer, {"type": kind, "data": json.loads(item.to_bytes())})
 
@@ -140,7 +190,7 @@ class Session(Link):
         while True:
             msg = await receive(self.reader)
             kind = msg.get("type")
-            if "type" not in msg:
+            if "type" not in msg or msg.get("reply") is True:
                 if self._response is None or self._response.done():
                     raise ProtocolError("Unexpected reply")
                 self._response.set_result(msg)
@@ -156,7 +206,18 @@ class Session(Link):
             elif kind == "heartbeat_ack":
                 if type(msg.get("seq")) is int and msg["seq"] == self._sequence:
                     self._pong.set()
-            elif kind in ("push_tx", "push_block"):
+            elif kind == "NewPeer" and self.remote_interval:
+                await self.service._remember(msg.get("address"))
+            elif kind in ("push_tx", "push_block", "MempoolInv"):
+                if kind == "MempoolInv":
+                    ids = msg.get("ids")
+                    if (
+                        not self.remote_interval
+                        or not isinstance(ids, list)
+                        or len(ids) > INVENTORY_PAGE_SIZE
+                    ):
+                        raise ProtocolError("Invalid announcement")
+                    self._last_inventory = asyncio.get_running_loop().time()
                 if self._inbox.full():
                     raise ProtocolError("Peer backlog exceeded")
                 self._inbox.put_nowait(msg)
@@ -169,6 +230,11 @@ class Session(Link):
             if msg["type"] == "sync":
                 await self.service.synchronize(self, msg["height"])
                 self._sync_pending = False
+            elif msg["type"] == "pull":
+                await self.service._sync_transactions(self)
+                self._pull_pending = False
+            elif msg["type"] == "MempoolInv":
+                await self.service.consume_inventory(self, msg["ids"])
             elif msg["type"] == "push_tx":
                 tx = Transaction.from_dict(msg.get("data"))
                 self.seen(tx)
@@ -186,6 +252,10 @@ class Session(Link):
             asyncio.create_task(fn())
             for fn in (self._read, self._write, self._work, self._heartbeat)
         ]
+        if self.remote_interval:
+            tasks.extend(
+                asyncio.create_task(fn()) for fn in (self._announce, self._watch_inventory)
+            )
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
