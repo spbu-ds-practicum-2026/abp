@@ -265,7 +265,6 @@ async def lifespan(app):
     app.state.checks = LiveChecks(live)
     app.state.live_scenarios = LiveScenarios(app.state.checks)
     console = app.state.console = Console()
-    automatic_console = app.state.automatic_console = Console(automatic=True)
     try:
         await console.reset()
         if os.getenv("DEMO_LIVE_AUTO", "1") == "1":
@@ -277,7 +276,7 @@ async def lifespan(app):
         await app.state.live_scenarios.stop(force=True)
         await live.stop()
         temp.cleanup()
-        await asyncio.gather(console.close(), automatic_console.close())
+        await console.close()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -373,7 +372,7 @@ PlanMode = Literal["guided", "automatic"]
 
 
 def plan_console(mode):
-    return app.state.automatic_console if mode == "automatic" else app.state.console
+    return app.state.console
 
 
 @app.get("/api/events")

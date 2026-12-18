@@ -639,51 +639,34 @@ class LiveScenarios:
             if not self.live.nodes:
                 return result("inconclusive", "Локальные ноды остановлены")
             for i, (store, _) in self.live.nodes.items():
-                _, tip, _ = await store.canonical_summary()
+                summary = await store.canonical_summary()
+                _, tip, _ = summary
                 indices = list(range(max(0, tip - depth + 1), tip + 1))
-                heights = [max(0, indices[0] - 1), *indices]
+                heights = list(dict.fromkeys([max(0, indices[0] - 1), *indices]))
                 hashes = await store.canonical_hashes_at(heights)
+                failure = None
                 for height in indices:
                     digest = hashes.get(height)
                     block = await store.read_block(digest) if digest else None
                     if block is None or block.header.height != height or block.block_hash != digest:
-                        return result(
-                            "failed", "Индекс и тело блока расходятся", node=i, height=height
-                        )
-                    if check == "proof" and height and not block.has_valid_proof():
-                        return result(
-                            "failed",
-                            "Блок не проходит проверку Proof of Work",
-                            node=i,
-                            height=height,
-                        )
-                    if (
-                        check == "parent"
-                        and height
-                        and bytes.fromhex(block.header.prev_hash) != hashes.get(height - 1)
-                    ):
-                        return result(
-                            "failed",
-                            "Родитель не совпадает с каноническим индексом",
-                            node=i,
-                            height=height,
-                        )
-                rows.append(
-                    {
-                        "node": i,
-                        "from": indices[0],
-                        "to": tip,
-                        "pending": await store.pending_write(),
-                    }
-                )
+                        failure = "Индекс и тело блока расходятся"
+                    elif check == "proof" and height and not block.has_valid_proof():
+                        failure = "Блок не проходит проверку Proof of Work"
+                    elif (check == "parent" and height
+                          and bytes.fromhex(block.header.prev_hash) != hashes.get(height - 1)):
+                        failure = "Родитель не совпадает с каноническим индексом"
+                    if failure:
+                        break
+                pending = await store.pending_write()
+                if await store.canonical_summary() != summary:
+                    return result("inconclusive", "Цепочка изменилась во время проверки; повторите её", node=i)
+                if failure:
+                    return result("failed", failure, node=i, height=height)
+                rows.append({"node": i, "from": indices[0], "to": tip, "pending": pending})
         if check in {"proof", "parent"} and not any(row["to"] > 0 for row in rows):
             return result("inconclusive", "Цепочка пока содержит только genesis", nodes=rows)
         if check == "index" and any(row["pending"] for row in rows):
-            return result(
-                "inconclusive",
-                "Канонические блоки читаются, остались отложенные записи",
-                nodes=rows,
-            )
+            return result("inconclusive", "Канонические блоки читаются, остались отложенные записи", nodes=rows)
         messages = {
             "proof": "Проверены хеши, PoW и разбор тел выбранных блоков",
             "parent": "Родители выбранных блоков совпадают с каноническим индексом",

@@ -373,7 +373,7 @@ class Scenarios(Network):
                 txId=self.tx["X"].tx_id,
             )
             await self.status(dst, "T4", "FINALIZED", 4)
-        await self.audit((810, 110, 80), ["T4"])
+        await self.audit((810, 110, 80), ["T1", "T2", "T3", "T4"])
 
     async def join(self):
         await self.transfer("T5", "N1", "C", "B", 20)
