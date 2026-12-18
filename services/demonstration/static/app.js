@@ -135,7 +135,8 @@ for (const id of ["reset", "step", "stop"]) $(id).onclick = () => control(id);
 $("speed").onchange = (e) => control(e.target.value);
 $("expand").onclick = () => document.body.classList.toggle("focus");
 document.addEventListener("keydown", (e) => {
-  if (view !== "map" || $("detail").open || e.target.matches("input,select")) return;
+  if (view !== "map" || $("detail").open || e.target.matches("input,select"))
+    return;
   if (e.key === "Escape") document.body.classList.remove("focus");
   if (
     e.code === "Space" &&
@@ -484,7 +485,7 @@ $("remote").onclick = () => {
     "Внешняя нода · gRPC / TLS",
     "<code>node.pmwallet.m-xim.ru:443</code><p>Высота по GetBalance · " +
       (remoteHeight ?? "нет ответа") +
-      '. Отдельная сеть, только чтение.</p><select id="mode"><option>Баланс адреса</option><option>Статус txId</option></select><input id="key" placeholder="64 шестнадцатеричных символа"><button id="lookup">Запросить</button><pre id="answer"></pre>',
+      '. Только чтение. Состояние TCP-соединений показано на вкладке «Ноды P2P».</p><select id="mode"><option>Баланс адреса</option><option>Статус txId</option></select><input id="key" placeholder="64 шестнадцатеричных символа"><button id="lookup">Запросить</button><pre id="answer"></pre>',
   );
   $("lookup").onclick = async () => {
     const out = $("answer"),
@@ -519,39 +520,208 @@ function nodeCard(node) {
     <div class="node-stats">
       <div>Высота<strong>#${node.height}</strong></div>
       <div>Мемпул<strong>${node.mempool}</strong></div>
-      <div>Известные пиры<strong>${node.peers.length}</strong></div>
+      <div>${node.connections ? "Соединения" : "Известные пиры"}<strong>${node.connections?.length ?? node.peers.length}</strong></div>
     </div>
     <dl>
       <dt>Вершина цепочки</dt><dd>${esc(node.tip)}</dd>
       <dt>Genesis</dt><dd>${esc(node.genesis)}</dd>
+      ${node.connections ? `<dt>Активные соединения</dt><dd>${node.connections.map((c) => esc(c.address)).join(", ") || "—"}</dd><dt>Локальный gRPC</dt><dd>${esc(node.grpc)}</dd>` : ""}
       <dt>Адреса известных пиров</dt><dd>${node.peers.map(esc).join(", ") || "—"}</dd>
     </dl>
   </article>`;
 }
 
+const failureText = {
+  tcp: "Нет TCP-соединения",
+  handshake: "Нет P2P-приветствия",
+  genesis: "Разный genesis",
+  sync: "Связь прервалась при синхронизации",
+};
+let liveTimer,
+  liveBusy = false,
+  liveRequest = 0;
+function renderPeers(live, reports) {
+  const stage = $("topology"),
+    status = $("liveStatus"),
+    toggle = $("liveToggle");
+  const nodes = live.nodes,
+    online = reports.filter((n) => n.online);
+  const connected = new Set(
+    nodes.flatMap((n) => n.connections.map((c) => c.address)),
+  );
+  const local = nodes.map((n) => n.address);
+  const targets = [
+    ...new Set([
+      ...live.seeds,
+      ...connected,
+      ...online.map((n) => n.address).filter(Boolean),
+    ]),
+  ].filter((a) => !local.includes(a));
+  const active = targets.filter((a) => connected.has(a));
+  const total = new Set([
+    ...local,
+    ...active,
+    ...online.map((n) => n.address || n.id),
+  ]).size;
+  $("nodesTab").textContent = "Ноды P2P · " + total;
+  toggle.dataset.action = live.running ? "stop" : "start";
+  toggle.textContent = live.running
+    ? "Остановить две ноды"
+    : "Запустить две ноды";
+  toggle.disabled = liveBusy;
+  stage.hidden = !live.running;
+  status.textContent = live.running
+    ? "2 локальные · " + active.length + " внешних по P2P"
+    : "Локальные ноды остановлены";
+  status.classList.toggle("live", live.running && active.length > 0);
+  $("liveHint").textContent =
+    live.error ||
+    (live.running
+      ? "Сплошная линия означает открытую TCP-сессию. Нажмите на узел или связь для проверки. Сценарии тест-плана выполняются в отдельной сети."
+      : "Остановка локальных нод не влияет на внешние узлы и приём телеметрии.");
+  $("nodeList").innerHTML = [
+    ...nodes.map((n) => ({ ...n, online: true, age: 0 })),
+    ...reports,
+  ]
+    .map(nodeCard)
+    .join("");
+  if (!live.running) {
+    stage.replaceChildren();
+    delete stage.dataset.layout;
+    return;
+  }
+  const inspectItems = [];
+  function button(title, item, label, cls) {
+    const i = inspectItems.push([title, item]) - 1;
+    return `<button class="${cls}" data-live="${i}">${label}</button>`;
+  }
+  function localBox(n) {
+    return button(
+      n.id,
+      n,
+      `<small>ЛОКАЛЬНАЯ НОДА</small><strong>${n.id} · #${n.height}</strong><code>${esc(n.tip.slice(0, 12))}…</code>`,
+      "peerBox",
+    );
+  }
+  function edge(n, address) {
+    const c = n.connections.find((c) => c.address === address);
+    const state = c
+      ? !c.synced
+        ? "Синхронизация"
+        : !c.tip
+          ? "Связь есть"
+          : c.tip === n.tip
+            ? "Вершины совпадают"
+            : "Вершины различаются"
+      : failureText[n.failures[address]] ||
+        (n.peers.includes(address) || local.includes(address)
+          ? "Подключение…"
+          : "Нет прямой связи");
+    return button(
+      n.id + " ↔ " + address,
+      {
+        local: n.address,
+        remote: address,
+        status: state,
+        localTip: n.tip,
+        session: c || null,
+      },
+      `<span>${state}</span>`,
+      "peerLink" + (c ? " connected" : ""),
+    );
+  }
+  const [a, b] = nodes;
+  const html =
+    `<div class="peerRow">${localBox(a)}${edge(b, a.address)}${localBox(b)}</div>` +
+    targets
+      .map((address) => {
+        const links = nodes.flatMap((n) =>
+          n.connections.filter((c) => c.address === address),
+        );
+        const report = online.find((r) => r.address === address);
+        const height =
+          links.find((c) => c.height != null)?.height ?? report?.height;
+        const grpcHeight =
+          address === "node.pmwallet.m-xim.ru:6001" ? remoteHeight : null;
+        const heightText =
+          height != null
+            ? "Высота #" + height
+            : grpcHeight != null
+              ? "gRPC :443 · #" + grpcHeight
+              : "Высота неизвестна";
+        const label = links.length
+          ? "P2P · " + links.length + " ИЗ 2"
+          : "НЕТ P2P-СВЯЗИ";
+        const info = button(
+          address,
+          {
+            address,
+            connections: links,
+            telemetry: report || null,
+            grpcHeight,
+          },
+          `<small>${label}</small><strong>${esc(address)}</strong><code>${heightText}</code>`,
+          "peerBox external" + (links.length ? " active" : ""),
+        );
+        return `<div class="peerRow externalRow">${edge(a, address)}${info}${edge(b, address)}</div>`;
+      })
+      .join("");
+  if (stage.dataset.layout !== html) {
+    stage.innerHTML = html;
+    stage.dataset.layout = html;
+  }
+  stage.onclick = (e) => {
+    const btn = e.target.closest("[data-live]");
+    if (btn) {
+      const [title, data] = inspectItems[btn.dataset.live];
+      dialog(title, json(data));
+    }
+  };
+}
 async function refreshNodes() {
-  const status = $("liveStatus");
+  const version = ++liveRequest;
+  clearTimeout(liveTimer);
   try {
-    const response = await fetch("/api/nodes", { signal: AbortSignal.timeout(5000) });
-    if (!response.ok) throw new Error();
-    const nodes = await response.json();
-    const online = nodes.filter((node) => node.online);
-    $("nodesTab").textContent = "Ноды P2P · " + online.length;
-    status.textContent = `В сети ${online.length} из ${nodes.length}`;
-    status.classList.toggle("live", online.length > 0);
-    $("liveHint").textContent = nodes.length
-      ? "После 15 секунд без отчёта нода отмечается как недоступная. Известные пиры могут быть отключены."
-      : "Нет отчётов. Запустите ноду с TELEMETRY_URL=" + location.origin;
-    $("nodeList").innerHTML = nodes.map(nodeCard).join("");
+    const [live, reports] = await Promise.all(
+      ["/api/live", "/api/nodes"].map(async (path) => {
+        const response = await fetch(path, {
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!response.ok) throw new Error();
+        return response.json();
+      }),
+    );
+    if (version === liveRequest) renderPeers(live, reports);
   } catch {
+    if (version !== liveRequest) return;
     $("nodesTab").textContent = "Ноды P2P";
-    status.classList.remove("live");
-    status.textContent = "Нет связи с сервером";
+    $("liveStatus").classList.remove("live");
+    $("liveStatus").textContent = "Нет связи с сервером";
     $("liveHint").textContent = "Повторяем подключение…";
+    $("liveToggle").disabled = true;
+    $("topology").hidden = true;
     $("nodeList").replaceChildren();
   } finally {
-    setTimeout(refreshNodes, 2000);
+    if (version === liveRequest) liveTimer = setTimeout(refreshNodes, 2000);
   }
 }
+$("liveToggle").onclick = async () => {
+  if (liveBusy) return;
+  liveBusy = true;
+  const btn = $("liveToggle");
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/live/" + btn.dataset.action, {
+      method: "POST",
+      headers: { "X-PM-Demo": "1" },
+    });
+    if (!r.ok) throw new Error();
+  } catch {
+    notify("Не удалось изменить состояние нод");
+  } finally {
+    liveBusy = false;
+    refreshNodes();
+  }
+};
 if (location.hash === "#nodes") show("nodes");
 refreshNodes();

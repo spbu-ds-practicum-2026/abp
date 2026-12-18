@@ -9,6 +9,14 @@ services:
       DEMO_DOMAIN: ${DEMO_DOMAIN:-obs.pmwallet.m-xim.ru}
       DEMO_PASSWORD: ${DEMO_PASSWORD:?Set a dashboard password}
       TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:?Set a separate telemetry token}
+      DEMO_LIVE_AUTO: "${DEMO_LIVE_AUTO:-1}"
+      DEMO_LIVE_DATA: /data
+      DEMO_P2P_SEEDS: "${DEMO_P2P_SEEDS-node.pmwallet.m-xim.ru:6001}"
+      DEMO_GENESIS_DIFFICULTY_BITS: "${DEMO_GENESIS_DIFFICULTY_BITS:-20}"
+      DEMO_GENESIS_FILE: "${DEMO_GENESIS_FILE:-}"
+      P2P_MEMPOOL_INTERVAL: "${P2P_MEMPOOL_INTERVAL:-30}"
+    volumes:
+      - live-nodes:/data
     ports:
       - "127.0.0.1:${DEMO_PUBLISH_PORT:-8787}:8787"
     read_only: true
@@ -20,3 +28,6 @@ services:
       timeout: 3s
       retries: 5
       start_period: 15s
+
+volumes:
+  live-nodes:

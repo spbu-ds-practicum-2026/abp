@@ -678,7 +678,8 @@ body.focus .canvas {
   }
 }
 
-.node-summary, .node-card {
+.node-summary,
+.node-card {
   padding: 22px;
   overflow-wrap: anywhere;
 }
@@ -688,7 +689,9 @@ body.focus .canvas {
   flex-wrap: wrap;
   padding: 0;
 }
-#nodes p, #nodes dt, .node-stats {
+#nodes p,
+#nodes dt,
+.node-stats {
   color: var(--muted);
   font-size: 13px;
   margin-top: 12px;
@@ -719,5 +722,156 @@ body.focus .canvas {
   margin: 4px 0 0;
 }
 @media (max-width: 600px) {
-  nav { gap: 14px; font-size: 12px; }
+  nav {
+    gap: 14px;
+    font-size: 12px;
+  }
+}
+#liveToggle {
+  margin-left: auto;
+  background: var(--blue);
+  color: white;
+  border: none;
+}
+#liveToggle[data-action="stop"] {
+  color: #a43a37;
+  background: #fff1ef;
+}
+#topology {
+  margin: 18px 0;
+  padding: 22px;
+  background:
+    radial-gradient(#d7e0f2 1px, transparent 1px) 0 0/18px 18px,
+    #f8faff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.peerRow {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr 1fr;
+  align-items: center;
+  max-width: 980px;
+  margin: auto;
+}
+.peerBox {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 15px 10px;
+  box-shadow: 0 4px 12px #18347a0b;
+  color: var(--blue);
+  border-color: #bacdfc;
+}
+.peerBox small {
+  font-size: 10px;
+  letter-spacing: 1px;
+}
+.peerBox strong {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.peerBox code {
+  color: var(--muted);
+  font-size: 12px;
+}
+.peerBox.external {
+  color: #9c6418;
+  border-color: #ecd1a7;
+}
+.peerBox.active {
+  color: var(--green);
+  border-color: #9bdac7;
+}
+.externalRow {
+  margin-top: 18px;
+}
+.peerLink {
+  position: relative;
+  isolation: isolate;
+  min-height: 58px;
+  border: none;
+  background: transparent;
+  color: #926328;
+  font-size: 12px;
+  padding: 6px;
+  overflow-wrap: anywhere;
+}
+.peerLink::before {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  z-index: -1;
+  border-top: 2px dashed #ddb678;
+}
+.peerLink.connected {
+  color: var(--green);
+}
+.peerLink.connected::before {
+  border-top: 2px solid #4ac29c;
+}
+.peerLink span {
+  display: inline-block;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 4px 9px;
+}
+.externalRow .peerLink:first-child::before,
+.externalRow .peerLink:last-child::before {
+  height: calc(50% + 42px);
+  top: auto;
+  bottom: 50%;
+  border-top: 0;
+  border-bottom: 2px dashed #ddb678;
+}
+.externalRow .peerLink:first-child::before {
+  left: 49%;
+  border-left: 2px dashed #ddb678;
+  border-bottom-left-radius: 16px;
+}
+.externalRow .peerLink:last-child::before {
+  right: 49%;
+  border-right: 2px dashed #ddb678;
+  border-bottom-right-radius: 16px;
+}
+.externalRow .peerLink.connected::before {
+  border-color: #4ac29c;
+  border-bottom-style: solid;
+}
+@media (max-width: 700px) {
+  #topology {
+    padding: 10px 4px;
+  }
+  #nodes .node-summary {
+    padding: 12px;
+  }
+  .peerBox strong {
+    font-size: 12px;
+  }
+  .peerBox small,
+  .peerBox code,
+  .peerLink {
+    font-size: 10px;
+    letter-spacing: 0;
+  }
+  .peerLink,
+  .peerLink span,
+  .peerBox {
+    padding: 5px 2px;
+    min-width: 0;
+  }
+  .node-stats {
+    flex-wrap: wrap;
+  }
+}
+
+.externalRow .peerLink.connected:first-child::before {
+  border-left-style: solid;
+}
+.externalRow .peerLink.connected:last-child::before {
+  border-right-style: solid;
+}
+.peerBox {
+  position: relative;
+  z-index: 1;
 }

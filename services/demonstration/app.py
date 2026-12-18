@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import tempfile
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -12,11 +13,12 @@ os.environ.setdefault("GRPC_DNS_RESOLVER", "native")
 
 import grpc
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .access import OperatorAccess, public_domain
+from .live import LiveNetwork
 from .network import rpc
 from .scenarios import Scenarios
 from .telemetry import Registry, router
@@ -163,13 +165,19 @@ class Console:
 @asynccontextmanager
 async def lifespan(app):
     app.state.registry = Registry()
+    temp = tempfile.TemporaryDirectory(prefix="pm-live-")
+    live = app.state.live = LiveNetwork(Path(os.getenv("DEMO_LIVE_DATA") or temp.name))
     console = app.state.console = Console()
     try:
         await console.reset()
+        if os.getenv("DEMO_LIVE_AUTO") == "1":
+            await live.start()
         async with grpc.aio.secure_channel(REMOTE, grpc.ssl_channel_credentials()) as channel:
             app.state.client = rpc.NodeServiceStub(channel)
             yield
     finally:
+        await live.stop()
+        temp.cleanup()
         if console.task and not console.task.done():
             await console.control("stop")
         await console.lab.close()
@@ -190,6 +198,25 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+@app.get("/api/live")
+async def live_status():
+    return JSONResponse(await app.state.live.snapshot(), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/live/{action}")
+async def live_control(action: str, request: Request):
+    if request.headers.get("x-pm-demo") != "1":
+        raise HTTPException(403)
+    live = app.state.live
+    if action == "start":
+        await live.start()
+    elif action == "stop":
+        await live.stop()
+    else:
+        raise HTTPException(404)
+    return await live.snapshot()
 
 
 @app.get("/api/events")

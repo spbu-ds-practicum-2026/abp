@@ -119,7 +119,12 @@
       </section>
       <section id="nodes" hidden>
         <article class="node-summary">
-          <div class="heading"><h1>Ноды P2P</h1><span id="liveStatus" class="badge">Подключение…</span></div>
+          <div class="heading">
+            <h1>Ноды P2P</h1>
+            <span id="liveStatus" class="badge">Подключение…</span>
+            <button id="liveToggle" disabled>Запустить две ноды</button>
+          </div>
+          <div id="topology" hidden></div>
           <p id="liveHint">Ожидаем отчёты от нод…</p>
         </article>
         <div id="nodeList"></div>
