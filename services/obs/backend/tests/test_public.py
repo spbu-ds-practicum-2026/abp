@@ -21,8 +21,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from node.telemetry import post_snapshot
+from obs.access import public_domain
 
-from .access import public_domain
 from .test_telemetry import snapshot
 
 
@@ -78,7 +78,7 @@ class PublicDashboard(unittest.TestCase):
                 sys.executable,
                 "-m",
                 "uvicorn",
-                "services.demonstration.app:app",
+                "obs.app:app",
                 "--loop",
                 "asyncio",
                 "--fd",

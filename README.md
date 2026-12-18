@@ -49,19 +49,28 @@ Rust-типы клиента генерируются при Cargo build
 ## Граф сети и тестовый перевод
 
 Docker собирает интерфейс и сервер командой
-`docker compose -f compose.demonstration.yaml up -d --build` с настройками
+`docker compose -f compose.obs.yaml up -d --build` с настройками
 из `.env.example`. Для локального запуска нужны Node.js 22.12+ и Python-окружение
 репозитория.
 
 ```bash
-npm --prefix services/demonstration/frontend ci
-npm --prefix services/demonstration/frontend run build
-uv run python -m services.demonstration
+npm --prefix services/obs/frontend ci
+npm --prefix services/obs/frontend run build
+uv run python -m obs
 ```
 
 Панель доступна на `http://127.0.0.1:8787`. При разработке интерфейса
-`npm --prefix services/demonstration/frontend run dev` запускает Vite
+`npm --prefix services/obs/frontend run dev` запускает Vite
 и перенаправляет API-запросы к запущенному Python-серверу.
+
+Код панели находится в `services/obs`: сервер и его тесты — в `backend/src/obs/` и
+`backend/tests/`, интерфейс и его тесты — в `frontend/` и `frontend/tests/`.
+Проверить их можно из корня репозитория:
+
+```bash
+uv run python -m unittest discover -s services/obs/backend/tests -t .
+npm --prefix services/obs/frontend test
+```
 
 Две ноды панели соединяются между собой по локальному адресу внутри панели.
 По умолчанию они также подключаются к `node.pmwallet.m-xim.ru:6001` через

@@ -1,12 +1,12 @@
 {
-  "name": "pmwallet-demonstration",
+  "name": "pmwallet-obs",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "vite build",
     "dev": "vite",
-    "test": "node --test ../test_network.js"
+    "test": "node --test tests/*.test.cjs"
   },
   "engines": {
     "node": "^20.19.0 || >=22.12.0"

@@ -1,6 +1,6 @@
 import unittest
 
-from .scenarios import Scenarios
+from obs.scenarios import Scenarios
 
 
 class TestDemo(unittest.IsolatedAsyncioTestCase):
@@ -80,7 +80,7 @@ class TestConsole(unittest.IsolatedAsyncioTestCase):
     async def test_same_scenario_runs_in_independent_modes(self):
         import asyncio
 
-        from .app import Console
+        from obs.app import Console
 
         guided, automatic = Console(), Console(automatic=True)
         self.addAsyncCleanup(guided.close)
@@ -100,8 +100,7 @@ class TestConsole(unittest.IsolatedAsyncioTestCase):
         import json
 
         from fastapi import HTTPException
-
-        from .app import Console
+        from obs.app import Console
 
         console = Console()
         await console.reset()
@@ -143,7 +142,7 @@ class TestConsole(unittest.IsolatedAsyncioTestCase):
         import asyncio
         import json
 
-        from .app import Console
+        from obs.app import Console
 
         console = Console()
         await console.reset()

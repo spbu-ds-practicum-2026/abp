@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const models = import("./frontend/src/network.js");
-const activities = import("./frontend/src/activity.js");
+const models = import("../src/network.js");
+const activities = import("../src/activity.js");
 
 test("ignore discovery-only addresses, deduplicate sessions and aliases", async () => {
   const { topology } = await models;

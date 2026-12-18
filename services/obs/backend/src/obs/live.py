@@ -548,7 +548,7 @@ def main():
 
     os.environ.setdefault("DEMO_LIVE_AUTO", "1")
     uvicorn.run(
-        "services.demonstration.app:app",
+        "obs.app:app",
         host=os.getenv("DEMO_HOST", HOST),
         port=int(os.getenv("DEMO_PORT", "8788")),
         loop="asyncio",

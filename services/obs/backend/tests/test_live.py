@@ -20,13 +20,12 @@ from node.p2p.address import PeerAddress
 from node.p2p.service import P2PService
 from node.store import NodeStore
 from node.telemetry import report_nodes
+from obs.checks import LiveChecks
+from obs.live import LiveNetwork
+from obs.live_scenarios import CATALOG, LiveScenarios
+from obs.network import mining
+from obs.telemetry import Registry, Snapshot, accept_snapshot
 from shard.service import shard_server
-
-from .checks import LiveChecks
-from .live import LiveNetwork
-from .live_scenarios import CATALOG, LiveScenarios
-from .network import mining
-from .telemetry import Registry, Snapshot, accept_snapshot
 
 
 class TestLive(unittest.IsolatedAsyncioTestCase):

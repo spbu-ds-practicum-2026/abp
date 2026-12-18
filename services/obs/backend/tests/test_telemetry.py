@@ -3,9 +3,8 @@ import unittest
 from unittest.mock import patch
 
 from fastapi import FastAPI, HTTPException, Request
+from obs.telemetry import Registry, Snapshot, receive_node
 from pydantic import ValidationError
-
-from .telemetry import Registry, Snapshot, receive_node
 
 
 def snapshot(name, height=0):
@@ -23,7 +22,7 @@ def snapshot(name, height=0):
 class TelemetryTest(unittest.IsolatedAsyncioTestCase):
     def test_update_timeout_reconnect_and_expiry(self):
         registry = Registry()
-        with patch("services.demonstration.telemetry.time") as clock:
+        with patch("obs.telemetry.time") as clock:
             clock.monotonic.return_value = 0
             registry.update(snapshot("A"))
             registry.update(snapshot("B"))

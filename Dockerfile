@@ -33,6 +33,10 @@ FROM build AS install-node
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable --package node
 
+FROM build AS install-obs
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev --no-editable --package obs
+
 FROM build AS install-miner
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable --package miner
@@ -54,21 +58,20 @@ COPY --from=install-node /opt/venv /opt/venv
 EXPOSE 8000 5051 5052
 CMD ["python", "-m", "node"]
 
-FROM node:22-bookworm-slim AS build-demonstration-ui
-WORKDIR /app/services/demonstration/frontend
-COPY services/demonstration/frontend/package*.json ./
+FROM node:22-bookworm-slim AS build-obs-ui
+WORKDIR /app/services/obs/frontend
+COPY services/obs/frontend/package*.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
-COPY services/demonstration/frontend/ ./
+COPY services/obs/frontend/ ./
 RUN npm run build
 
-FROM runtime AS demonstration
-COPY --from=install-node /opt/venv /opt/venv
-COPY services/demonstration/*.py /app/services/demonstration/
-COPY --from=build-demonstration-ui /app/services/demonstration/frontend/dist/ /app/services/demonstration/frontend/dist/
+FROM runtime AS obs
+COPY --from=install-obs /opt/venv /opt/venv
+COPY --from=build-obs-ui /app/services/obs/frontend/dist/ /app/services/obs/frontend/dist/
 WORKDIR /app
-ENV DEMO_HOST=0.0.0.0 DEMO_PORT=8787 PYTHONDONTWRITEBYTECODE=1
+ENV DEMO_HOST=0.0.0.0 DEMO_PORT=8787 PYTHONDONTWRITEBYTECODE=1 OBS_FRONTEND_DIST=/app/services/obs/frontend/dist
 EXPOSE 8787
-CMD ["python", "-m", "services.demonstration"]
+CMD ["python", "-m", "obs"]
 
 FROM runtime AS miner
 COPY --from=install-miner /opt/venv /opt/venv
