@@ -14,6 +14,39 @@ service NodeService {
 
   rpc GetTransactionStatus(GetTransactionStatusRequest)
       returns (GetTransactionStatusResponse);
+
+  rpc GetNodeStats(GetNodeStatsRequest) returns (GetNodeStatsResponse);
+
+  rpc ListTransactions(ListTransactionsRequest) returns (ListTransactionsResponse);
+}
+
+message GetNodeStatsRequest {}
+
+message GetNodeStatsResponse {
+  uint64 block_height = 1;
+  // Process CPU usage, where 100 means one logical CPU is fully occupied.
+  optional double cpu_percent = 2;
+  // Observed cadence of recent canonical blocks, in blocks per minute.
+  optional double blocks_per_minute = 3;
+}
+
+message ListTransactionsRequest {
+  uint32 offset = 1;
+  uint32 limit = 2;
+}
+
+message TransactionSummary {
+  string tx_id = 1;
+  TransactionStatus status = 2;
+  uint64 confirmations = 3;
+  optional uint64 block_height = 4;
+  string sender = 5;
+  repeated string recipients = 6;
+}
+
+message ListTransactionsResponse {
+  repeated TransactionSummary transactions = 1;
+  bool has_more = 2;
 }
 
 message GetBalanceRequest {

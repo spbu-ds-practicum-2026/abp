@@ -6,8 +6,12 @@
 __all__ = (
     "GetBalanceRequest",
     "GetBalanceResponse",
+    "GetNodeStatsRequest",
+    "GetNodeStatsResponse",
     "GetTransactionStatusRequest",
     "GetTransactionStatusResponse",
+    "ListTransactionsRequest",
+    "ListTransactionsResponse",
     "NodeServiceBase",
     "NodeServiceStub",
     "PrepareTransactionRequest",
@@ -18,6 +22,7 @@ __all__ = (
     "TransactionInput",
     "TransactionOutput",
     "TransactionStatus",
+    "TransactionSummary",
 )
 
 from dataclasses import dataclass
@@ -92,6 +97,34 @@ default_message_pool.register_message("pmwallet.v1", "GetBalanceResponse", GetBa
 
 
 @dataclass(eq=False, repr=False)
+class GetNodeStatsRequest(betterproto2.Message):
+    pass
+
+
+default_message_pool.register_message("pmwallet.v1", "GetNodeStatsRequest", GetNodeStatsRequest)
+
+
+@dataclass(eq=False, repr=False)
+class GetNodeStatsResponse(betterproto2.Message):
+    block_height: "int" = betterproto2.field(1, betterproto2.TYPE_UINT64)
+
+    cpu_percent: "float | None" = betterproto2.field(2, betterproto2.TYPE_DOUBLE, optional=True)
+    """
+    Process CPU usage, where 100 means one logical CPU is fully occupied.
+    """
+
+    blocks_per_minute: "float | None" = betterproto2.field(
+        3, betterproto2.TYPE_DOUBLE, optional=True
+    )
+    """
+    Observed cadence of recent canonical blocks, in blocks per minute.
+    """
+
+
+default_message_pool.register_message("pmwallet.v1", "GetNodeStatsResponse", GetNodeStatsResponse)
+
+
+@dataclass(eq=False, repr=False)
 class GetTransactionStatusRequest(betterproto2.Message):
     tx_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -112,6 +145,32 @@ class GetTransactionStatusResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "pmwallet.v1", "GetTransactionStatusResponse", GetTransactionStatusResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListTransactionsRequest(betterproto2.Message):
+    offset: "int" = betterproto2.field(1, betterproto2.TYPE_UINT32)
+
+    limit: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
+
+
+default_message_pool.register_message(
+    "pmwallet.v1", "ListTransactionsRequest", ListTransactionsRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListTransactionsResponse(betterproto2.Message):
+    transactions: "list[TransactionSummary]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    has_more: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
+
+
+default_message_pool.register_message(
+    "pmwallet.v1", "ListTransactionsResponse", ListTransactionsResponse
 )
 
 
@@ -201,6 +260,26 @@ class TransactionOutput(betterproto2.Message):
 default_message_pool.register_message("pmwallet.v1", "TransactionOutput", TransactionOutput)
 
 
+@dataclass(eq=False, repr=False)
+class TransactionSummary(betterproto2.Message):
+    tx_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    status: "TransactionStatus" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: TransactionStatus(0)
+    )
+
+    confirmations: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
+
+    block_height: "int | None" = betterproto2.field(4, betterproto2.TYPE_UINT64, optional=True)
+
+    sender: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+
+    recipients: "list[str]" = betterproto2.field(6, betterproto2.TYPE_STRING, repeated=True)
+
+
+default_message_pool.register_message("pmwallet.v1", "TransactionSummary", TransactionSummary)
+
+
 class NodeServiceStub:
     def __init__(self, channel: grpc.Channel):
         self._channel = channel
@@ -243,6 +322,27 @@ class NodeServiceStub:
             GetTransactionStatusResponse.FromString,
         )(message)
 
+    def get_node_stats(
+        self, message: "GetNodeStatsRequest | None" = None
+    ) -> "GetNodeStatsResponse":
+
+        if message is None:
+            message = GetNodeStatsRequest()
+
+        return self._channel.unary_unary(
+            "/pmwallet.v1.NodeService/GetNodeStats",
+            GetNodeStatsRequest.SerializeToString,
+            GetNodeStatsResponse.FromString,
+        )(message)
+
+    def list_transactions(self, message: "ListTransactionsRequest") -> "ListTransactionsResponse":
+
+        return self._channel.unary_unary(
+            "/pmwallet.v1.NodeService/ListTransactions",
+            ListTransactionsRequest.SerializeToString,
+            ListTransactionsResponse.FromString,
+        )(message)
+
 
 class NodeServiceBase(betterproto2_grpclib.ServiceBase):
     async def get_balance(self, message: "GetBalanceRequest") -> "GetBalanceResponse":
@@ -264,6 +364,16 @@ class NodeServiceBase(betterproto2_grpclib.ServiceBase):
     async def get_transaction_status(
         self, message: "GetTransactionStatusRequest"
     ) -> "GetTransactionStatusResponse":
+
+        raise grpclib.GRPCError(grpclib.const.Status.UNIMPLEMENTED)
+
+    async def get_node_stats(self, message: "GetNodeStatsRequest") -> "GetNodeStatsResponse":
+
+        raise grpclib.GRPCError(grpclib.const.Status.UNIMPLEMENTED)
+
+    async def list_transactions(
+        self, message: "ListTransactionsRequest"
+    ) -> "ListTransactionsResponse":
 
         raise grpclib.GRPCError(grpclib.const.Status.UNIMPLEMENTED)
 
@@ -300,6 +410,22 @@ class NodeServiceBase(betterproto2_grpclib.ServiceBase):
         response = await self.get_transaction_status(request)
         await stream.send_message(response)
 
+    async def __rpc_get_node_stats(
+        self, stream: "grpclib.server.Stream[GetNodeStatsRequest, GetNodeStatsResponse]"
+    ) -> None:
+        request = await stream.recv_message()
+        assert request is not None
+        response = await self.get_node_stats(request)
+        await stream.send_message(response)
+
+    async def __rpc_list_transactions(
+        self, stream: "grpclib.server.Stream[ListTransactionsRequest, ListTransactionsResponse]"
+    ) -> None:
+        request = await stream.recv_message()
+        assert request is not None
+        response = await self.list_transactions(request)
+        await stream.send_message(response)
+
     def __mapping__(self) -> "dict[str, grpclib.const.Handler]":
         return {
             "/pmwallet.v1.NodeService/GetBalance": grpclib.const.Handler(
@@ -325,5 +451,17 @@ class NodeServiceBase(betterproto2_grpclib.ServiceBase):
                 grpclib.const.Cardinality.UNARY_UNARY,
                 GetTransactionStatusRequest,
                 GetTransactionStatusResponse,
+            ),
+            "/pmwallet.v1.NodeService/GetNodeStats": grpclib.const.Handler(
+                self.__rpc_get_node_stats,
+                grpclib.const.Cardinality.UNARY_UNARY,
+                GetNodeStatsRequest,
+                GetNodeStatsResponse,
+            ),
+            "/pmwallet.v1.NodeService/ListTransactions": grpclib.const.Handler(
+                self.__rpc_list_transactions,
+                grpclib.const.Cardinality.UNARY_UNARY,
+                ListTransactionsRequest,
+                ListTransactionsResponse,
             ),
         }

@@ -1,10 +1,12 @@
-mod motion;
+mod browser;
+mod dashboard;
+mod new_key;
+mod ping;
 mod view;
 
-use crate::api::{ClientError, NodeClient, recipient_address};
-use crate::keychain::KeychainStore;
-use crate::pmwallet_proto::{GetBalanceResponse, GetTransactionStatusResponse};
-use crate::transaction::{address, hex};
+use crate::{api::ClientError, keychain::KeychainStore};
+use new_key::NewKey;
+use ping::PingChecks;
 use ratatui::crossterm::{
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -12,140 +14,254 @@ use ratatui::crossterm::{
     },
     execute,
 };
-use ring::signature::Ed25519KeyPair;
 use std::{
-    io,
-    io::IsTerminal,
+    io::{self, IsTerminal},
     path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::task::JoinHandle;
-use zeroize::Zeroizing;
+use tonic::codegen::http::Uri;
+use zeroize::{Zeroize, Zeroizing};
 
-const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+use browser::Browser;
+use dashboard::{Dashboard, TransferForm};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Pane {
-    Wallet,
-    Send,
-    Activity,
+enum Screen {
+    Main,
+    Help,
+    Setup,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Category {
     Nodes,
+    Keys,
 }
 
-enum Update {
-    Wallet(Ed25519KeyPair),
-    Sent(String),
+struct Choices<T> {
+    entries: Vec<T>,
+    cursor: usize,
+    active: Option<usize>,
 }
 
-struct Snapshot {
-    balance: Option<Result<GetBalanceResponse, ClientError>>,
-    status: Option<Result<GetTransactionStatusResponse, ClientError>>,
+impl<T: PartialEq> Choices<T> {
+    fn new(entries: Vec<T>) -> Self {
+        let active = (!entries.is_empty()).then_some(0);
+        Self {
+            entries,
+            cursor: 0,
+            active,
+        }
+    }
+
+    fn move_cursor(&mut self, down: bool) {
+        self.cursor = if down {
+            (self.cursor + 1).min(self.entries.len().saturating_sub(1))
+        } else {
+            self.cursor.saturating_sub(1)
+        };
+    }
+
+    fn activate(&mut self) {
+        if self.cursor < self.entries.len() {
+            self.active = Some(self.cursor);
+        }
+    }
+
+    fn add(&mut self, item: T) {
+        self.cursor = self
+            .entries
+            .iter()
+            .position(|entry| *entry == item)
+            .unwrap_or_else(|| {
+                self.entries.push(item);
+                self.entries.len() - 1
+            });
+        self.activate();
+    }
+
+    fn remove(&mut self) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
+        self.entries.remove(self.cursor);
+        self.active = self.active.and_then(|index| {
+            if index < self.cursor {
+                Some(index)
+            } else if index > self.cursor {
+                Some(index - 1)
+            } else if self.entries.is_empty() {
+                None
+            } else {
+                Some(self.cursor.min(self.entries.len() - 1))
+            }
+        });
+        self.cursor = self.cursor.min(self.entries.len().saturating_sub(1));
+        true
+    }
+}
+
+#[derive(Default)]
+struct NodeForm {
+    host: String,
+    port: String,
+    edit_port: bool,
+    error: Option<&'static str>,
+}
+
+impl NodeForm {
+    fn input(&mut self) -> &mut String {
+        if self.edit_port {
+            &mut self.port
+        } else {
+            &mut self.host
+        }
+    }
+
+    fn endpoint(&self) -> Result<String, &'static str> {
+        let host = self.host.trim();
+        let host = if host.contains("://") {
+            host.to_owned()
+        } else {
+            format!("http://{host}")
+        };
+        let uri: Uri = host
+            .parse()
+            .map_err(|_| "Enter a hostname or IP address.")?;
+        let authority = uri
+            .authority()
+            .filter(|authority| {
+                !authority.host().is_empty() && authority.as_str() == authority.host()
+            })
+            .ok_or("Enter the address without a port.")?;
+        if !matches!(uri.scheme_str(), Some("http" | "https"))
+            || !matches!(uri.path(), "" | "/")
+            || uri.query().is_some()
+            || host.contains('#')
+        {
+            return Err("Enter a hostname, IP address or HTTPS host.");
+        }
+        let port = match self.port.trim() {
+            "" => 5051,
+            value => value
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)
+                .ok_or("Enter a port between 1 and 65535.")?,
+        };
+        Ok(format!(
+            "{}://{authority}:{port}",
+            uri.scheme_str().unwrap_or("http")
+        ))
+    }
+}
+
+enum Dialog {
+    Node(NodeForm),
+    File(Browser),
+    NewKey(NewKey),
+    Transfer(TransferForm),
+    Wallet(WalletForm),
+}
+
+#[derive(Default)]
+struct WalletForm {
+    password: Zeroizing<String>,
+    error: Option<String>,
 }
 
 struct App {
-    motion: bool,
-    nodes: Vec<String>,
-    active_node: usize,
-    selected_node: usize,
-    node_input: String,
-    path: PathBuf,
-    new_wallet: bool,
-    key: Option<Arc<Ed25519KeyPair>>,
-    address: String,
-    balance: Option<GetBalanceResponse>,
-    balance_error: Option<String>,
-    focus: Pane,
-    field: usize,
-    password: Zeroizing<String>,
-    confirmation: Zeroizing<String>,
-    recipient: String,
-    amount: String,
-    review: Option<(String, u64)>,
-    search: String,
-    status: Option<GetTransactionStatusResponse>,
-    status_error: Option<String>,
-    watched_tx: Option<String>,
-    last_tx: Option<String>,
-    notice: Option<(String, bool)>,
-    job: Option<(&'static str, JoinHandle<Result<Update, ClientError>>)>,
-    live_job: Option<JoinHandle<Snapshot>>,
-    next_refresh: Instant,
+    screen: Screen,
+    category: Category,
+    category_focus: bool,
+    nodes: Choices<String>,
+    keys: Choices<PathBuf>,
+    wallet_hint: PathBuf,
+    notice: Option<&'static str>,
+    dialog: Option<Dialog>,
+    ping: PingChecks,
+    generating: Option<JoinHandle<io::Result<PathBuf>>>,
+    dashboard: Dashboard,
 }
 
 pub async fn run(mut nodes: Vec<String>, path: PathBuf) -> Result<(), ClientError> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err(io::Error::other("the wallet TUI requires an interactive terminal").into());
+        return Err(io::Error::other("the client TUI requires an interactive terminal").into());
     }
     if nodes.is_empty() {
         nodes.push("http://127.0.0.1:5051".into());
     }
-    let wallet = KeychainStore::new(path.clone());
     let mut app = App {
-        motion: true,
-        nodes,
-        active_node: 0,
-        selected_node: 0,
-        node_input: String::new(),
-        path,
-        new_wallet: wallet.empty()?,
-        key: None,
-        address: String::new(),
-        balance: None,
-        balance_error: None,
-        focus: Pane::Wallet,
-        field: 0,
-        password: Zeroizing::default(),
-        confirmation: Zeroizing::default(),
-        recipient: String::new(),
-        amount: String::new(),
-        review: None,
-        search: String::new(),
-        status: None,
-        status_error: None,
-        watched_tx: None,
-        last_tx: None,
+        screen: Screen::Main,
+        category: Category::Nodes,
+        category_focus: true,
+        nodes: Choices::new(nodes),
+        keys: Choices::new(if path.is_file() {
+            vec![path.canonicalize().unwrap_or_else(|_| path.clone())]
+        } else {
+            Vec::new()
+        }),
+        wallet_hint: path,
         notice: None,
-        job: None,
-        live_job: None,
-        next_refresh: Instant::now(),
+        dialog: None,
+        ping: PingChecks::new(),
+        generating: None,
+        dashboard: Dashboard::new(),
     };
     let mut terminal = ratatui::try_init()?;
     let result = async {
         execute!(io::stdout(), EnableBracketedPaste)?;
-        let started = Instant::now();
-        let mut last_frame = None;
-        let mut motion = motion::Motion::new();
         let mut redraw = true;
         loop {
-            if app.finish_job().await {
-                redraw = true;
-            }
-            let live_changed = app.finish_refresh().await;
-            redraw |= app.start_refresh() || live_changed;
-            let effects = motion.sample(&app, Instant::now(), started);
-            if redraw || Some(effects) != last_frame {
-                terminal.draw(|frame| view::render(frame, &app, effects))?;
-                last_frame = Some(effects);
+            let probes_changed = app.ping.update(&app.nodes.entries);
+            let key_created = app.finish_key().await;
+            let endpoint = app
+                .nodes
+                .active
+                .and_then(|index| app.nodes.entries.get(index));
+            let wallet = app
+                .keys
+                .active
+                .and_then(|index| app.keys.entries.get(index));
+            app.dashboard.select_wallet(wallet);
+            let dashboard_changed = app
+                .dashboard
+                .update(endpoint.map(String::as_str), app.screen == Screen::Main)
+                .await;
+            if redraw || probes_changed || key_created || dashboard_changed {
+                terminal.draw(|frame| view::render(frame, &app))?;
                 redraw = false;
             }
-            if event::poll(Duration::from_millis(if app.motion { 20 } else { 45 }))? {
-                redraw = true;
-                match event::read()? {
-                    Event::Key(key) if key.kind == KeyEventKind::Press => {
-                        if app.handle_key(key) {
-                            return Ok(());
-                        }
+            if !event::poll(Duration::from_millis(70))? {
+                continue;
+            }
+            redraw = true;
+            match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    if app.handle_key(key) {
+                        break Ok(());
                     }
-                    Event::Paste(value)
-                        if app.job.is_none()
-                            && app.review.is_none()
-                            && (app.focus != Pane::Wallet || app.key.is_some()) =>
-                    {
-                        app.insert(value.trim());
-                    }
-                    _ => {}
                 }
+                Event::Paste(value) if app.generating.is_none() => {
+                    let value = Zeroizing::new(value);
+                    let input = match &mut app.dialog {
+                        Some(Dialog::Node(form)) => Some(form.input()),
+                        Some(Dialog::NewKey(form)) => Some(form.input()),
+                        Some(Dialog::Transfer(form)) => Some(form.input()),
+                        Some(Dialog::Wallet(form)) => Some(&mut *form.password),
+                        _ => None,
+                    };
+                    if let Some(input) = input {
+                        input.extend(
+                            value
+                                .chars()
+                                .filter(|ch| !ch.is_control())
+                                .take(512_usize.saturating_sub(input.chars().count())),
+                        );
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -158,338 +274,318 @@ pub async fn run(mut nodes: Vec<String>, path: PathBuf) -> Result<(), ClientErro
 
 impl App {
     fn handle_key(&mut self, key: KeyEvent) -> bool {
-        if key.code == KeyCode::F(9) {
-            self.motion = !self.motion;
-            return false;
-        }
-        if self.job.is_some() {
+        if self.generating.is_some() || self.dashboard.is_sending() {
             return false;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if key.code == KeyCode::F(10) || (ctrl && matches!(key.code, KeyCode::Char('q' | 'c'))) {
+        if key.code == KeyCode::F(10) || (ctrl && key.code == KeyCode::Char('c')) {
             return true;
         }
-        if self.review.is_some() {
-            match key.code {
-                KeyCode::Enter => self.submit_transfer(),
-                KeyCode::Esc => {
-                    self.review = None;
-                }
-                _ => {}
-            }
+        if self.dialog.is_some() {
+            self.handle_dialog(key);
             return false;
         }
-
         match key.code {
-            KeyCode::F(1) => self.focus_panel(Pane::Wallet),
-            KeyCode::F(2) => self.focus_panel(Pane::Send),
-            KeyCode::F(3) => self.focus_panel(Pane::Activity),
-            KeyCode::F(4) => self.focus_panel(Pane::Nodes),
-            KeyCode::F(5) => self.refresh_now(),
-            KeyCode::Esc if self.focus != Pane::Wallet => self.focus_panel(Pane::Wallet),
-            KeyCode::Tab | KeyCode::BackTab => self.field ^= 1,
-            KeyCode::Up if self.focus == Pane::Nodes && self.field == 0 => {
-                self.selected_node = self.selected_node.saturating_sub(1);
+            KeyCode::F(1) => {
+                self.screen = Screen::Help;
+                self.notice = None;
             }
-            KeyCode::Down if self.focus == Pane::Nodes && self.field == 0 => {
-                self.selected_node = (self.selected_node + 1).min(self.nodes.len() - 1);
+            KeyCode::F(2) => {
+                self.screen = Screen::Setup;
+                self.notice = None;
             }
-            KeyCode::Enter => match self.focus {
-                Pane::Wallet if self.key.is_none() => self.unlock(),
-                Pane::Wallet => self.refresh_now(),
-                Pane::Send => self.review_transfer(),
-                Pane::Activity => self.lookup(),
-                Pane::Nodes if self.field == 0 => self.select_node(self.selected_node),
-                Pane::Nodes => self.add_node(),
-            },
-            KeyCode::Backspace => {
-                if self.input().and_then(String::pop).is_some() {
-                    self.stop_watching_on_edit();
-                }
+            KeyCode::Esc if self.screen != Screen::Main => {
+                self.screen = Screen::Main;
+                self.notice = None;
             }
-            KeyCode::Char(ch) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-                self.insert(ch.encode_utf8(&mut [0; 4]));
-            }
+            KeyCode::Char('q') => return true,
+            _ if self.screen == Screen::Setup => self.handle_setup(key.code),
+            _ if self.screen == Screen::Main => self.handle_main(key.code),
             _ => {}
         }
         false
     }
 
-    fn focus_panel(&mut self, pane: Pane) {
-        if self.focus == Pane::Wallet && pane != Pane::Wallet {
-            self.password = Zeroizing::default();
-            self.confirmation = Zeroizing::default();
-        }
-        self.focus = pane;
-        self.field = 0;
+    fn handle_main(&mut self, key: KeyCode) {
         self.notice = None;
-        if pane == Pane::Nodes {
-            self.selected_node = self.active_node;
-        }
-    }
-
-    fn input(&mut self) -> Option<&mut String> {
-        match self.focus {
-            Pane::Wallet if self.key.is_none() && self.new_wallet && self.field == 1 => {
-                Some(&mut self.confirmation)
-            }
-            Pane::Wallet if self.key.is_none() => Some(&mut self.password),
-            Pane::Send if self.key.is_none() => None,
-            Pane::Send if self.field == 0 => Some(&mut self.recipient),
-            Pane::Send => Some(&mut self.amount),
-            Pane::Activity => Some(&mut self.search),
-            Pane::Nodes if self.field == 1 => Some(&mut self.node_input),
-            Pane::Wallet | Pane::Nodes => None,
-        }
-    }
-
-    fn insert(&mut self, text: &str) {
-        if let Some(input) = self.input() {
-            input.extend(
-                text.chars()
-                    .filter(|ch| !ch.is_control())
-                    .take(512_usize.saturating_sub(input.chars().count())),
-            );
-            self.stop_watching_on_edit();
-        }
-    }
-
-    fn stop_watching_on_edit(&mut self) {
-        if self.focus == Pane::Activity && self.watched_tx.take().is_some() {
-            self.status = None;
-            self.status_error = None;
-            self.refresh_now();
-        }
-    }
-
-    fn add_node(&mut self) {
-        let endpoint = self.node_input.trim();
-        let endpoint = if endpoint.contains("://") {
-            endpoint.to_owned()
-        } else {
-            format!("http://{endpoint}")
-        };
-        let valid = endpoint
-            .parse::<tonic::codegen::http::Uri>()
-            .is_ok_and(|uri| {
-                matches!(uri.scheme_str(), Some("http" | "https"))
-                    && uri.authority().is_some_and(|authority| {
-                        !authority.as_str().contains('@') && !authority.host().is_empty()
-                    })
-                    && matches!(uri.path(), "" | "/")
-                    && uri.query().is_none()
-                    && !endpoint.contains('#')
-            });
-        if !valid {
-            self.notice = Some(("Enter a gRPC address such as 127.0.0.1:5051.".into(), true));
-            return;
-        }
-        let endpoint = endpoint.trim_end_matches('/');
-        let index = self
-            .nodes
-            .iter()
-            .position(|node| node.trim_end_matches('/') == endpoint)
-            .unwrap_or_else(|| {
-                self.nodes.push(endpoint.to_owned());
-                self.nodes.len() - 1
-            });
-        self.node_input.clear();
-        self.field = 0;
-        self.select_node(index);
-    }
-
-    fn select_node(&mut self, index: usize) {
-        self.active_node = index;
-        self.selected_node = index;
-        self.balance = None;
-        self.balance_error = None;
-        self.status = None;
-        self.status_error = None;
-        self.notice = None;
-        self.refresh_now();
-    }
-
-    fn selected_client(&self) -> NodeClient {
-        NodeClient {
-            nodes: vec![self.nodes[self.active_node].clone()],
-            report_failures: false,
-        }
-    }
-
-    fn unlock(&mut self) {
-        if self.password.is_empty() {
-            self.notice = Some(("Enter your wallet password.".into(), true));
-            return;
-        }
-        if self.new_wallet && *self.password != *self.confirmation {
-            self.notice = Some(("The passwords differ.".into(), true));
-            return;
-        }
-        self.confirmation = Zeroizing::default();
-        let password = std::mem::take(&mut self.password);
-        let create = self.new_wallet;
-        let wallet = KeychainStore::new(self.path.clone());
-        self.job = Some((
-            "Opening wallet…",
-            tokio::task::spawn_blocking(move || {
-                let key = if create {
-                    wallet.create_key(&password)?
+        match key {
+            KeyCode::Char('t') => self.dashboard.toggle_transactions(),
+            KeyCode::Char('u') => {
+                if self
+                    .keys
+                    .active
+                    .and_then(|index| self.keys.entries.get(index))
+                    .is_some()
+                {
+                    self.dialog = Some(Dialog::Wallet(WalletForm::default()));
                 } else {
-                    wallet.read_key(&password)?
-                };
-                Ok(Update::Wallet(key))
-            }),
-        ));
-    }
-
-    fn refresh_now(&mut self) {
-        if let Some(job) = self.live_job.take() {
-            job.abort();
+                    self.notice = Some("Select a key file in Setup first");
+                }
+            }
+            KeyCode::Esc if self.dashboard.transactions => self.dashboard.toggle_transactions(),
+            KeyCode::Up | KeyCode::Char('k') if self.dashboard.transactions => {
+                self.dashboard.move_cursor(false)
+            }
+            KeyCode::Down | KeyCode::Char('j') if self.dashboard.transactions => {
+                self.dashboard.move_cursor(true)
+            }
+            KeyCode::PageUp | KeyCode::Char('h') if self.dashboard.transactions => {
+                self.dashboard.change_page(false)
+            }
+            KeyCode::PageDown | KeyCode::Char('l') if self.dashboard.transactions => {
+                self.dashboard.change_page(true)
+            }
+            KeyCode::Char('n') if self.dashboard.transactions => {
+                if self.nodes.active.is_none() {
+                    self.notice = Some("Select a node in Setup first");
+                } else if self.keys.active.is_none() {
+                    self.notice = Some("Select a key file in Setup first");
+                } else {
+                    self.dialog = Some(Dialog::Transfer(TransferForm::default()));
+                }
+            }
+            _ => {}
         }
-        self.next_refresh = Instant::now();
     }
 
-    fn start_refresh(&mut self) -> bool {
-        if self.live_job.is_some()
-            || Instant::now() < self.next_refresh
-            || (self.key.is_none() && self.watched_tx.is_none())
+    fn handle_setup(&mut self, key: KeyCode) {
+        self.notice = None;
+        match key {
+            KeyCode::Left | KeyCode::Char('h') => self.category_focus = true,
+            KeyCode::Right | KeyCode::Char('l') => self.category_focus = false,
+            KeyCode::Tab | KeyCode::BackTab => self.category_focus = !self.category_focus,
+            KeyCode::Up | KeyCode::Char('k') if self.category_focus => {
+                self.category = Category::Nodes
+            }
+            KeyCode::Down | KeyCode::Char('j') if self.category_focus => {
+                self.category = Category::Keys
+            }
+            KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') => {
+                let down = matches!(key, KeyCode::Down | KeyCode::Char('j'));
+                match self.category {
+                    Category::Nodes => self.nodes.move_cursor(down),
+                    Category::Keys => self.keys.move_cursor(down),
+                }
+            }
+            KeyCode::Enter if self.category_focus => self.category_focus = false,
+            KeyCode::Enter => match self.category {
+                Category::Nodes => {
+                    self.nodes.activate();
+                    self.dashboard.invalidate();
+                }
+                Category::Keys => self.keys.activate(),
+            },
+            KeyCode::Char('d') if !self.category_focus => {
+                let removed = match self.category {
+                    Category::Nodes => {
+                        let removed = self.nodes.remove();
+                        if removed {
+                            self.ping.refresh_now(&self.nodes.entries);
+                            self.dashboard.invalidate();
+                        }
+                        removed
+                    }
+                    Category::Keys => self.keys.remove(),
+                };
+                if removed {
+                    self.notice = Some("Removed from the list");
+                }
+            }
+            KeyCode::Char('n') => {
+                self.category_focus = false;
+                self.dialog = Some(match self.category {
+                    Category::Nodes => Dialog::Node(NodeForm::default()),
+                    Category::Keys => {
+                        let path = self
+                            .keys
+                            .active
+                            .and_then(|index| self.keys.entries.get(index))
+                            .unwrap_or(&self.wallet_hint);
+                        Dialog::File(Browser::new(path))
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_dialog(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Esc {
+            self.dialog = match self.dialog.take() {
+                Some(Dialog::NewKey(form)) => Some(Dialog::File(form.browser)),
+                _ => None,
+            };
+            return;
+        }
+        if key.code == KeyCode::Char('n') && matches!(self.dialog, Some(Dialog::File(_))) {
+            if let Some(Dialog::File(browser)) = self.dialog.take() {
+                self.dialog = Some(Dialog::NewKey(NewKey::new(browser)));
+            }
+            return;
+        }
+        match self.dialog.as_mut() {
+            Some(Dialog::Node(form)) => match key.code {
+                KeyCode::Tab | KeyCode::BackTab => form.edit_port = !form.edit_port,
+                KeyCode::Backspace => {
+                    form.input().pop();
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    form.input().clear()
+                }
+                KeyCode::Char(ch)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    let input = form.input();
+                    if input.len() < 512 {
+                        input.push(ch);
+                    }
+                }
+                KeyCode::Enter => match form.endpoint() {
+                    Ok(endpoint) => {
+                        self.nodes.add(endpoint);
+                        self.ping.refresh_now(&self.nodes.entries);
+                        self.dashboard.invalidate();
+                        self.dialog = None;
+                        self.notice = Some("Node added and selected");
+                    }
+                    Err(error) => form.error = Some(error),
+                },
+                _ => {}
+            },
+            Some(Dialog::File(browser)) => {
+                if let Some(path) = browser.handle_key(key.code) {
+                    self.keys.add(path);
+                    self.dialog = None;
+                    self.notice = Some("Key file added and selected");
+                }
+            }
+            Some(Dialog::NewKey(form)) => match key.code {
+                KeyCode::Tab => form.field = (form.field + 1) % 3,
+                KeyCode::BackTab => form.field = (form.field + 2) % 3,
+                KeyCode::Backspace => {
+                    form.input().pop();
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    form.input().zeroize()
+                }
+                KeyCode::Char(ch)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    let input = form.input();
+                    if input.len() < 512 {
+                        input.push(ch);
+                    }
+                }
+                KeyCode::Enter => match form.path() {
+                    Ok(path) => {
+                        let password = std::mem::take(&mut form.password);
+                        form.confirmation.zeroize();
+                        form.error = None;
+                        self.generating = Some(tokio::task::spawn_blocking(move || {
+                            KeychainStore::new(path.clone()).create_new_key(&password)?;
+                            Ok(path)
+                        }));
+                    }
+                    Err(message) => form.error = Some(message.into()),
+                },
+                _ => {}
+            },
+            Some(Dialog::Transfer(form)) => match key.code {
+                KeyCode::Tab => form.field = (form.field + 1) % 3,
+                KeyCode::BackTab => form.field = (form.field + 2) % 3,
+                KeyCode::Backspace => {
+                    form.input().pop();
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    form.input().zeroize()
+                }
+                KeyCode::Char(ch)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    let input = form.input();
+                    if input.len() < 512 {
+                        input.push(ch);
+                    }
+                }
+                KeyCode::Enter => {
+                    let node = self
+                        .nodes
+                        .active
+                        .and_then(|index| self.nodes.entries.get(index));
+                    let wallet = self
+                        .keys
+                        .active
+                        .and_then(|index| self.keys.entries.get(index));
+                    if let (Some(node), Some(wallet)) = (node, wallet) {
+                        match self.dashboard.send(node.clone(), wallet.clone(), form) {
+                            Ok(()) => self.dialog = None,
+                            Err(error) => form.error = Some(error),
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Some(Dialog::Wallet(form)) => match key.code {
+                KeyCode::Char(ch)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    form.password.push(ch)
+                }
+                KeyCode::Backspace => {
+                    form.password.pop();
+                }
+                KeyCode::Enter => {
+                    if let (Some(path), Some(_node)) = (
+                        self.keys
+                            .active
+                            .and_then(|index| self.keys.entries.get(index)),
+                        self.nodes
+                            .active
+                            .and_then(|index| self.nodes.entries.get(index)),
+                    ) {
+                        self.dashboard
+                            .unlock_wallet(path.clone(), std::mem::take(&mut form.password));
+                        self.dialog = None;
+                    } else {
+                        form.error = Some("Select a wallet and node first".into());
+                    }
+                }
+                _ => {}
+            },
+            None => {}
+        }
+    }
+
+    async fn finish_key(&mut self) -> bool {
+        if !self
+            .generating
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
         {
             return false;
         }
-        let client = self.selected_client();
-        let key = self.key.clone();
-        let watched_tx = self.watched_tx.clone();
-        self.next_refresh = Instant::now() + REFRESH_INTERVAL;
-        self.live_job = Some(tokio::spawn(async move {
-            let (balance, status) = tokio::join!(
-                async {
-                    match key {
-                        Some(key) => Some(client.balance(&key).await.map(|(balance, _)| balance)),
-                        None => None,
-                    }
-                },
-                async {
-                    match watched_tx {
-                        Some(txid) => Some(client.status(txid).await),
-                        None => None,
-                    }
-                },
-            );
-            Snapshot { balance, status }
-        }));
-        true
-    }
-
-    async fn finish_refresh(&mut self) -> bool {
-        if !self.live_job.as_ref().is_some_and(JoinHandle::is_finished) {
-            return false;
-        }
-        match self.live_job.take().unwrap().await {
-            Ok(snapshot) => {
-                if let Some(balance) = snapshot.balance {
-                    match balance {
-                        Ok(value) => {
-                            self.balance = Some(value);
-                            self.balance_error = None;
-                        }
-                        Err(error) => {
-                            self.balance = None;
-                            self.balance_error = Some(error.to_string());
-                        }
-                    }
-                }
-                if let Some(status) = snapshot.status {
-                    match status {
-                        Ok(value) => {
-                            self.status = Some(value);
-                            self.status_error = None;
-                        }
-                        Err(error) => {
-                            self.status = None;
-                            self.status_error = Some(error.to_string());
-                        }
-                    }
-                }
+        let job = self.generating.take().unwrap();
+        let error = match job.await {
+            Ok(Ok(path)) => {
+                self.keys.add(path);
+                self.dialog = None;
+                self.notice = Some("Key file created and selected");
+                return true;
             }
-            Err(error) => self.notice = Some((error.to_string(), true)),
-        }
-        true
-    }
-
-    fn review_transfer(&mut self) {
-        if self.key.is_none() {
-            self.notice = Some(("Unlock your wallet to send a transfer.".into(), true));
-            return;
-        }
-        match (
-            recipient_address(self.recipient.trim()),
-            self.amount.trim().parse::<u64>(),
-        ) {
-            (Ok(recipient), Ok(amount @ 1..)) => {
-                self.review = Some((recipient, amount));
-                self.notice = None;
-            }
-            (Err(error), _) => self.notice = Some((error.to_string(), true)),
-            _ => self.notice = Some(("Enter a positive whole number of coins.".into(), true)),
-        }
-    }
-
-    fn submit_transfer(&mut self) {
-        let Some((recipient, amount)) = self.review.take() else {
-            return;
+            Ok(Err(error)) => error.to_string(),
+            Err(error) => error.to_string(),
         };
-        let Some(key) = self.key.clone() else { return };
-        let client = self.selected_client();
-        self.job = Some((
-            "Preparing and submitting transfer…",
-            tokio::spawn(
-                async move { Ok(Update::Sent(client.send(&key, &recipient, amount).await?)) },
-            ),
-        ));
-    }
-
-    fn lookup(&mut self) {
-        let txid = self.search.trim().to_ascii_lowercase();
-        if txid.len() != 64 || !txid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            self.notice = Some(("Enter a 64-digit hexadecimal transaction ID.".into(), true));
-            return;
-        }
-        self.notice = None;
-        self.watch(txid);
-    }
-
-    fn watch(&mut self, txid: String) {
-        self.watched_tx = Some(txid);
-        self.status = None;
-        self.status_error = None;
-        self.refresh_now();
-    }
-
-    async fn finish_job(&mut self) -> bool {
-        if !self.job.as_ref().is_some_and(|(_, job)| job.is_finished()) {
-            return false;
-        }
-        let (_, job) = self.job.take().unwrap();
-        self.notice = None;
-        match job.await {
-            Ok(Ok(Update::Wallet(key))) => {
-                self.address = hex(&address(&key));
-                self.key = Some(Arc::new(key));
-                self.refresh_now();
-            }
-            Ok(Ok(Update::Sent(txid))) => {
-                self.last_tx = Some(txid.clone());
-                self.search = txid.clone();
-                self.amount.clear();
-                self.focus_panel(Pane::Activity);
-                self.watch(txid);
-                self.notice = Some((
-                    "Transfer submitted. Watching for confirmations.".into(),
-                    false,
-                ));
-            }
-            Ok(Err(error)) => self.notice = Some((error.to_string(), true)),
-            Err(error) => self.notice = Some((error.to_string(), true)),
+        if let Some(Dialog::NewKey(form)) = &mut self.dialog {
+            form.error = Some(error);
+            form.field = 0;
         }
         true
     }

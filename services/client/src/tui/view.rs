@@ -1,532 +1,708 @@
-use super::{App, Pane, motion::FrameEffects};
+use super::dashboard::TransferForm;
 use crate::pmwallet_proto::TransactionStatus;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Margin, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 
-const BACKGROUND: Color = Color::Rgb(11, 15, 23);
-const PANEL: Color = Color::Rgb(18, 24, 34);
-const ACTIVE: Color = Color::Rgb(38, 48, 65);
-const BORDER: Color = Color::Rgb(57, 71, 88);
-const TEXT: Color = Color::Rgb(233, 239, 248);
-const MUTED: Color = Color::Rgb(154, 171, 192);
-const VIOLET: Color = Color::Rgb(189, 168, 255);
-const TEAL: Color = Color::Rgb(110, 231, 183);
-const AMBER: Color = Color::Rgb(255, 206, 126);
-const RED: Color = Color::Rgb(255, 147, 168);
-const BLUE: Color = Color::Rgb(126, 181, 255);
+use super::{
+    App, Category, Choices, Dialog, NodeForm, Screen, browser::Browser, new_key::NewKey, ping,
+};
 
-pub(super) fn render(frame: &mut Frame, app: &App, effects: FrameEffects) {
+const GREEN: Color = Color::Rgb(106, 255, 104);
+const MAGENTA: Color = Color::Rgb(237, 86, 239);
+const TEXT: Color = Color::Rgb(234, 237, 235);
+const MUTED: Color = Color::Rgb(153, 165, 157);
+const RED: Color = Color::Rgb(255, 107, 107);
+const SELECTED: Color = Color::Rgb(29, 49, 32);
+
+pub(super) fn render(frame: &mut Frame, app: &App) {
     let area = frame.area();
-    frame.render_widget(Block::default().style(base(BACKGROUND)), area);
-    if area.width < 48 || area.height < 19 {
-        frame.render_widget(
-            Paragraph::new("Resize to at least 48 × 19. F10 to quit.")
-                .style(base(BACKGROUND))
-                .wrap(Wrap { trim: true }),
-            area,
-        );
+    frame.render_widget(
+        Block::default().style(Style::new().fg(TEXT).bg(Color::Black)),
+        area,
+    );
+    if area.width < 42 || area.height < 13 {
+        frame.render_widget("Resize to at least 42 × 13 · F10 quit", area);
         return;
     }
-
-    let value = match app.focus {
-        Pane::Wallet => app.address.as_str(),
-        Pane::Send => app
-            .review
-            .as_ref()
-            .map_or_else(|| app.recipient.trim(), |(recipient, _)| recipient.as_str()),
-        Pane::Activity => app.search.trim(),
-        Pane::Nodes => {
-            &app.nodes[if app.field == 0 {
-                app.selected_node
-            } else {
-                app.active_node
-            }]
-        }
-    };
-    let value_rows = value
-        .chars()
-        .count()
-        .div_ceil(usize::from(area.width - 2))
-        .min(2) as u16;
-    let [header, workspace, notice, selection, footer] = Layout::vertical([
-        Constraint::Length(2),
+    let [header, body, notice, footer] = Layout::vertical([
+        Constraint::Length(1),
         Constraint::Fill(1),
-        Constraint::Length(2),
-        Constraint::Length(value_rows),
+        Constraint::Length(1),
         Constraint::Length(1),
     ])
     .areas(area);
-    render_header(frame, header, app, effects);
-    let workspace = workspace.inner(ratatui::layout::Margin::new(1, 0));
-    let panels = if area.width < 76 && workspace.height >= 25 {
-        let [wallet, nodes, send, activity] = Layout::vertical([
-            Constraint::Length(6),
-            Constraint::Fill(1),
-            Constraint::Length(6),
-            Constraint::Length(6),
-        ])
-        .spacing(1)
-        .areas(workspace);
-        [wallet, send, activity, nodes]
-    } else {
-        let [upper, lower] = Layout::vertical([Constraint::Fill(1); 2])
-            .spacing(1)
-            .areas(workspace);
-        let [wallet, nodes] = Layout::horizontal([Constraint::Fill(1); 2])
-            .spacing(1)
-            .areas(upper);
-        let [send, activity] = Layout::horizontal([Constraint::Fill(1); 2])
-            .spacing(1)
-            .areas(lower);
-        [wallet, send, activity, nodes]
-    };
-
-    let cursor = effects
-        .tick
-        .is_none_or(|step| (step / 13).is_multiple_of(2));
-    let targets = [
-        (panels[0], Pane::Wallet),
-        (panels[1], Pane::Send),
-        (panels[2], Pane::Activity),
-        (panels[3], Pane::Nodes),
-    ];
-    for (area, pane) in targets {
-        let focused = pane == app.focus;
-        let (title, color, change) = match pane {
-            Pane::Wallet => ("F1 Wallet", TEAL, effects.balance.max(effects.height)),
-            Pane::Send if app.review.is_some() => ("F2 Review transfer", AMBER, 0),
-            Pane::Send => ("F2 Send", VIOLET, 0),
-            Pane::Activity => ("F3 Activity", AMBER, effects.status),
-            Pane::Nodes => ("F4 Nodes", BLUE, effects.node),
-        };
-        let strength = if focused {
-            180_u8.saturating_add(effects.entrance / 3)
-        } else {
-            95
-        };
-        let border = blend(BORDER, color, strength.max(change));
-        let inner = panel(frame, area, title, border, color, focused);
-        match pane {
-            Pane::Wallet => wallet(frame, inner, app, cursor),
-            Pane::Send => send(frame, inner, app, cursor),
-            Pane::Activity => activity(frame, inner, app, cursor),
-            Pane::Nodes => nodes(frame, inner, app, cursor),
-        }
-    }
-
-    render_feedback(
-        frame,
-        notice.inner(ratatui::layout::Margin::new(1, 0)),
-        app,
-        effects.tick,
-    );
-    if value_rows > 0 {
-        frame.render_widget(
-            Paragraph::new(value)
-                .style(Style::new().fg(TEXT))
-                .wrap(Wrap { trim: false }),
-            selection.inner(ratatui::layout::Margin::new(1, 0)),
-        );
-    }
-    render_footer(frame, footer, app);
-}
-
-fn render_header(frame: &mut Frame, area: Rect, app: &App, effects: FrameEffects) {
-    frame.render_widget(Block::default().style(base(PANEL)), area);
-    let [brand, connection] = Layout::vertical([Constraint::Length(1); 2])
-        .areas(area.inner(ratatui::layout::Margin::new(1, 0)));
-    let [name, wallet] =
-        Layout::horizontal([Constraint::Fill(1), Constraint::Length(14)]).areas(brand);
-    let glow = effects.tick.map_or(VIOLET, |step| {
-        let wave = 40 - (step % 80).abs_diff(40);
-        blend(VIOLET, TEXT, (wave * 4) as u8)
-    });
     frame.render_widget(
         Line::from(vec![
-            Span::styled("◈  ", accent(glow)),
-            Span::styled("PM Wallet", accent(TEXT)),
-        ]),
-        name,
-    );
-    let (label, color) = if app.key.is_some() {
-        ("● Unlocked", TEAL)
-    } else {
-        ("○ Locked", MUTED)
-    };
-    frame.render_widget(Line::styled(label, accent(color)).right_aligned(), wallet);
-    let (state, color) = if app.balance_error.is_some() || app.status_error.is_some() {
-        ("RPC error", RED)
-    } else if app.balance.is_some() || app.status.is_some() {
-        ("Live", TEAL)
-    } else if app.key.is_some() || app.watched_tx.is_some() {
-        ("Connecting", AMBER)
-    } else {
-        ("Selected", MUTED)
-    };
-    let icon = if state == "Connecting" {
-        spinner(effects.tick)
-    } else {
-        "●"
-    };
-    frame.render_widget(
-        Line::from(vec![
-            Span::styled(format!("{icon} {state}  "), accent(color)),
+            Span::styled(" PM Wallet ", accent(GREEN)),
+            Span::styled("─ ", Style::new().fg(MUTED)),
             Span::styled(
-                app.nodes[app.active_node].as_str(),
-                Style::new().fg(blend(MUTED, VIOLET, effects.node)),
+                match app.screen {
+                    Screen::Main => "Dashboard",
+                    Screen::Help => "Help",
+                    Screen::Setup => "Setup",
+                },
+                accent(TEXT),
             ),
         ]),
-        connection,
+        header,
+    );
+
+    match app.screen {
+        Screen::Main => dashboard(frame, body, app),
+        Screen::Help => help(frame, body),
+        Screen::Setup => setup(frame, body, app),
+    }
+    if let Some(message) = app.notice {
+        frame.render_widget(Line::styled(message, Style::new().fg(GREEN)), notice);
+    } else if app.screen == Screen::Main {
+        if app.dashboard.is_sending() {
+            frame.render_widget(
+                Line::styled("Submitting transaction…", accent(GREEN)),
+                notice,
+            );
+        } else if let Some(result) = &app.dashboard.submitted {
+            match result {
+                Ok(txid) => frame.render_widget(
+                    Line::styled(format!("Submitted {txid}"), accent(GREEN)),
+                    notice,
+                ),
+                Err(error) => {
+                    frame.render_widget(Line::styled(error.as_str(), accent(RED)), notice)
+                }
+            }
+        }
+    }
+    match &app.dialog {
+        Some(Dialog::Node(form)) => node_dialog(frame, body, form),
+        Some(Dialog::File(browser)) => file_dialog(frame, body, browser),
+        Some(Dialog::NewKey(form)) => new_key_dialog(frame, body, form, app.generating.is_some()),
+        Some(Dialog::Transfer(form)) => transfer_dialog(frame, body, form),
+        Some(Dialog::Wallet(form)) => wallet_dialog(frame, body, form),
+        None => {}
+    }
+    let keys = match (&app.dialog, app.screen, app.category_focus) {
+        (Some(Dialog::Node(_)), _, _) => "[Tab] field  [Enter] add  [Esc] cancel",
+        (Some(Dialog::File(_)), _, _) => "[hjkl] move  [Enter] open  [n]ew key  [Esc]",
+        (Some(Dialog::NewKey(_)), _, _) => "[Tab] field  [Enter] create  [Esc] back",
+        (Some(Dialog::Transfer(_)), _, _) => "[Tab] field  [Enter] send  [Esc] cancel",
+        (Some(Dialog::Wallet(_)), _, _) => "[Enter] unlock wallet  [Esc] cancel",
+        (None, Screen::Main, _) if app.dashboard.transactions => {
+            "[F1] Help [F2] Setup [n]ew [hl] page [t] close"
+        }
+        (None, Screen::Main, _) => "[F1] Help  [F2] Setup  [u]nlock wallet  [t]ransaction  [q]uit",
+        (None, Screen::Help, _) => "[Esc] dashboard  [F2] Setup  [q]uit",
+        (None, Screen::Setup, true) => "[Esc] dashboard  [jk] category  [l] list",
+        (None, Screen::Setup, false) => "[Esc] back [h/jk] [Enter] [d]elete [n]ew",
+    };
+    frame.render_widget(
+        Line::styled(
+            keys,
+            accent(if app.dialog.is_some() { MAGENTA } else { GREEN }),
+        ),
+        footer,
     );
 }
 
-fn render_feedback(frame: &mut Frame, area: Rect, app: &App, tick: Option<usize>) {
-    let message = if let Some((label, _)) = &app.job {
-        Some((format!("{}  {label}", spinner(tick)), AMBER))
-    } else if let Some((message, error)) = &app.notice {
-        Some((
-            format!("{}  {message}", if *error { "!" } else { "✓" }),
-            if *error { RED } else { TEAL },
-        ))
-    } else if app.focus == Pane::Nodes {
-        app.balance_error
-            .as_ref()
-            .or(app.status_error.as_ref())
-            .map(|error| (error.clone(), RED))
-    } else {
-        None
-    };
-    if let Some((message, color)) = message {
-        frame.render_widget(
-            Paragraph::new(message)
-                .style(base(PANEL).fg(color))
-                .wrap(Wrap { trim: true }),
-            area,
-        );
-        if app.job.is_some()
-            && let Some(step) = tick
-        {
-            let rail = Rect {
-                y: area.y + 1,
-                height: 1,
-                ..area
-            };
-            let head = step % (usize::from(area.width) + 10);
-            let trace = (0..usize::from(area.width))
-                .map(|column| {
-                    let glow = 200_u8.saturating_sub((head.abs_diff(column).min(10) * 25) as u8);
-                    Span::styled("━", Style::new().fg(blend(PANEL, color, glow)))
+fn help(frame: &mut Frame, area: Rect) {
+    let inner = panel(frame, area, "Help", GREEN);
+    let lines = [
+        "[Esc] Dashboard   [F2] Setup   [q] Quit",
+        "Dashboard: t transactions · n new transfer",
+        "",
+        "In Setup",
+        "  ↑ / k and ↓ / j    Move through entries",
+        "  h / l or ← / →    Move between panes",
+        "  Enter            Select a node or key file",
+        "  n                Add a node or browse for a key file",
+        "  d                Remove the highlighted entry",
+        "",
+        "In the file browser",
+        "  Enter            Open a directory or add a file",
+        "  n                Create a new key in this directory",
+        "  l / →             Open the highlighted directory",
+        "  h / ← / Backspace Go to the parent directory",
+        "  Esc              Close the dialog",
+    ];
+    frame.render_widget(
+        Paragraph::new(lines.join("\n")).wrap(Wrap { trim: false }),
+        inner,
+    );
+}
+
+fn setup(frame: &mut Frame, area: Rect, app: &App) {
+    let [menu, details] = Layout::horizontal([Constraint::Length(13), Constraint::Fill(1)])
+        .spacing(1)
+        .areas(area);
+    let inner = panel(
+        frame,
+        menu,
+        "Setup",
+        if app.category_focus { GREEN } else { MUTED },
+    );
+    frame.render_widget(
+        Paragraph::new(vec![
+            menu_row("Nodes", app.category == Category::Nodes, app.category_focus),
+            menu_row("Keys", app.category == Category::Keys, app.category_focus),
+        ]),
+        inner,
+    );
+
+    let border = if app.category_focus { MUTED } else { GREEN };
+    match app.category {
+        Category::Nodes => {
+            let inner = panel(frame, details, "Nodes", border);
+            let [addresses, status] =
+                Layout::horizontal([Constraint::Fill(1), Constraint::Length(9)]).areas(inner);
+            choices(frame, addresses, &app.nodes, !app.category_focus, |value| {
+                value.clone()
+            });
+            let count = usize::from(status.height);
+            let start = (app.nodes.cursor + 1).saturating_sub(count);
+            let lines = app
+                .nodes
+                .entries
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(count)
+                .map(|(index, endpoint)| {
+                    let (label, color) = match app.ping.status(endpoint) {
+                        ping::Status::Checking => ("checking".into(), MUTED),
+                        ping::Status::Online(latency) => {
+                            (format!("{} ms", latency.as_millis()), GREEN)
+                        }
+                        ping::Status::Offline => ("offline".into(), RED),
+                    };
+                    Line::styled(
+                        label,
+                        row_style(!app.category_focus && index == app.nodes.cursor).fg(color),
+                    )
+                    .right_aligned()
                 })
                 .collect::<Vec<_>>();
-            frame.render_widget(Line::from(trace), rail);
+            frame.render_widget(Paragraph::new(lines), status);
+        }
+        Category::Keys => {
+            let inner = panel(frame, details, "Key files", border);
+            choices(frame, inner, &app.keys, !app.category_focus, |value| {
+                let name = value
+                    .file_name()
+                    .unwrap_or(value.as_os_str())
+                    .to_string_lossy();
+                match value.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() => {
+                        format!("{name}  {}", parent.display())
+                    }
+                    _ => name.into_owned(),
+                }
+            });
         }
     }
 }
 
-fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let actions: &[(&str, &str)] = match app.focus {
-        _ if app.review.is_some() => &[("Enter", "Confirm"), ("Esc", "Edit")],
-        Pane::Wallet if app.key.is_some() => &[("F5", "Refresh")],
-        Pane::Wallet if app.new_wallet => &[("Tab", "Field"), ("Enter", "Create")],
-        Pane::Wallet => &[("Enter", "Unlock")],
-        Pane::Send => &[("Tab", "Field"), ("Enter", "Review")],
-        Pane::Activity => &[("Enter", "Watch")],
-        Pane::Nodes => &[("↑↓", "Node"), ("Tab", "Field"), ("Enter", "Use")],
-    };
-    let motion = if app.motion { "FX:ON" } else { "FX:OFF" };
-    let shortcuts: &[(&str, &str)] = if area.width >= 60 {
-        &[("F9", motion), ("F10", "Quit")]
-    } else {
-        &[("F10", "Quit")]
-    };
-    let mut spans = Vec::new();
-    for (key, label) in actions.iter().copied().chain(shortcuts.iter().copied()) {
-        spans.push(Span::styled(
-            format!(" {key} "),
-            base(ACTIVE).fg(VIOLET).add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(format!("{label} "), Style::new().fg(MUTED)));
-    }
-    frame.render_widget(Line::from(spans).style(base(PANEL)), area);
-}
-
-fn spinner(tick: Option<usize>) -> &'static str {
-    const FRAMES: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
-    tick.map_or("◌", |step| FRAMES[(step / 2) % FRAMES.len()])
-}
-
-fn wallet(frame: &mut Frame, area: Rect, app: &App, cursor: bool) {
-    if app.key.is_none() {
-        let [path, password, confirmation, action] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Fill(1),
-        ])
-        .areas(area);
-        let file = app.path.to_string_lossy();
-        frame.render_widget(
-            Line::styled(tail(&file, path.width as usize), Style::new().fg(MUTED)),
-            path,
-        );
-        let locked = app.focus == Pane::Wallet;
-        field(
-            frame,
-            password,
-            "Password",
-            &"•".repeat(app.password.chars().count()),
-            "",
-            locked && (!app.new_wallet || app.field == 0) && cursor,
-        );
-        if app.new_wallet {
-            field(
-                frame,
-                confirmation,
-                "Confirm",
-                &"•".repeat(app.confirmation.chars().count()),
-                "",
-                locked && app.field == 1 && cursor,
-            );
-        }
-        let label = if app.new_wallet {
-            "Create a wallet"
+fn menu_row(label: &'static str, selected: bool, focused: bool) -> Line<'static> {
+    Line::styled(
+        format!("{} {label}", if selected { "›" } else { " " }),
+        if selected && focused {
+            accent(GREEN).bg(SELECTED)
+        } else if selected {
+            accent(TEXT)
         } else {
-            "Unlock wallet"
-        };
-        frame.render_widget(Line::styled(label, accent(TEAL)), action);
-        return;
-    }
-    let balance = app
-        .balance
-        .as_ref()
-        .map_or_else(|| "—".into(), |value| value.balance.to_string());
-    let height = app
-        .balance
-        .as_ref()
-        .map_or_else(|| "—".into(), |value| value.block_height.to_string());
-    let text = vec![
-        metric("Balance", format!("{balance} coins"), TEAL),
-        metric("Height", height, BLUE),
-        Line::styled("Wallet address", Style::new().fg(MUTED)),
-        Line::from(app.address.as_str()),
-    ];
-    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
+            Style::new().fg(MUTED)
+        },
+    )
 }
 
-fn send(frame: &mut Frame, area: Rect, app: &App, cursor: bool) {
-    if let Some((recipient, amount)) = &app.review {
+fn choices<T>(
+    frame: &mut Frame,
+    area: Rect,
+    choices: &Choices<T>,
+    focused: bool,
+    label: impl Fn(&T) -> String,
+) {
+    if choices.entries.is_empty() {
         frame.render_widget(
-            Paragraph::new(vec![
-                metric("Amount", format!("{amount} coins"), AMBER),
-                Line::styled("Recipient", Style::new().fg(MUTED)),
-                Line::from(recipient.as_str()),
-            ])
-            .wrap(Wrap { trim: false }),
+            Line::styled("No entries · [n]ew", Style::new().fg(MUTED)),
             area,
         );
         return;
     }
-    let [recipient, amount, hint] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Fill(1),
-    ])
-    .areas(area);
-    let editing = app.focus == Pane::Send && app.key.is_some();
-    field(
-        frame,
-        recipient,
-        "Recipient",
-        &app.recipient,
-        "Wallet address",
-        editing && app.field == 0 && cursor,
-    );
-    field(
-        frame,
-        amount,
-        "Amount",
-        &app.amount,
-        "Coins",
-        editing && app.field == 1 && cursor,
-    );
-    if app.key.is_none() {
-        frame.render_widget(
-            Paragraph::new("Unlock to send").style(Style::new().fg(MUTED)),
-            hint,
-        );
-    }
-}
-
-fn activity(frame: &mut Frame, area: Rect, app: &App, cursor: bool) {
-    let [search, result] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)])
-        .spacing(u16::from(area.height >= 4))
-        .areas(area);
-    field(
-        frame,
-        search,
-        "txId",
-        &app.search,
-        "Transaction ID",
-        app.focus == Pane::Activity && cursor,
-    );
-    let lines = if let Some(response) = &app.status {
-        let (label, color) = match TransactionStatus::try_from(response.status) {
-            Ok(TransactionStatus::Pending) => ("Pending", AMBER),
-            Ok(TransactionStatus::Confirmed) => ("Confirmed", TEAL),
-            Ok(TransactionStatus::Finalized) => ("Finalized", TEAL),
-            Ok(TransactionStatus::Rejected) => ("Rejected", RED),
-            Ok(TransactionStatus::NotFound) => ("Not found", MUTED),
-            _ => ("Unknown status", MUTED),
-        };
-        vec![
-            Line::styled(label, accent(color)),
-            metric("Confirmations", response.confirmations.to_string(), color),
-        ]
-    } else if let Some(error) = &app.status_error {
-        vec![Line::styled(error.as_str(), Style::new().fg(RED))]
-    } else if app.watched_tx.is_some() {
-        vec![Line::styled("Waiting for status…", Style::new().fg(MUTED))]
-    } else {
-        vec![Line::styled(
-            "Enter to watch a transaction",
-            Style::new().fg(MUTED),
-        )]
-    };
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), result);
-}
-
-fn nodes(frame: &mut Frame, area: Rect, app: &App, cursor: bool) {
-    let count = area
-        .height
-        .saturating_sub(1)
-        .min(app.nodes.len().min(u16::MAX as usize) as u16);
-    let [list, address] =
-        Layout::vertical([Constraint::Length(count), Constraint::Length(1)]).areas(area);
-    let start = (app.selected_node + 1).saturating_sub(usize::from(list.height));
-    let lines = app
-        .nodes
+    let visible = usize::from(area.height);
+    let start = (choices.cursor + 1).saturating_sub(visible);
+    let lines = choices
+        .entries
         .iter()
         .enumerate()
         .skip(start)
-        .take(usize::from(list.height))
-        .map(|(index, endpoint)| {
-            let active = index == app.active_node;
-            let focus = index == app.selected_node && app.focus == Pane::Nodes && app.field == 0;
-            let label = if list.width < 35 {
-                endpoint.strip_prefix("http://").unwrap_or(endpoint)
-            } else {
-                endpoint
-            };
+        .take(visible)
+        .map(|(index, item)| {
+            let active = Some(index) == choices.active;
+            let current = focused && index == choices.cursor;
             Line::from(vec![
+                Span::styled(if current { "› " } else { "  " }, accent(GREEN)),
                 Span::styled(
                     if active { "● " } else { "○ " },
-                    accent(if active { TEAL } else { MUTED }),
+                    Style::new().fg(if active { GREEN } else { MUTED }),
                 ),
-                Span::raw(label),
+                Span::raw(label(item)),
             ])
-            .style(base(if focus { ACTIVE } else { PANEL }))
+            .style(row_style(current))
         })
         .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(lines), list);
-    field(
-        frame,
-        address,
-        "Add node",
-        &app.node_input,
-        "host:port",
-        app.focus == Pane::Nodes && app.field == 1 && cursor,
-    );
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn field(
+fn node_dialog(frame: &mut Frame, area: Rect, form: &NodeForm) {
+    let inner = dialog(frame, area, "New node", 62, 7);
+    let [host, port, error] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Fill(1),
+    ])
+    .areas(inner);
+    input(
+        frame,
+        host,
+        "Address",
+        &form.host,
+        "hostname or IP",
+        !form.edit_port,
+    );
+    input(
+        frame,
+        port,
+        "Port",
+        &form.port,
+        "5051 (default)",
+        form.edit_port,
+    );
+    if let Some(message) = form.error {
+        frame.render_widget(
+            Paragraph::new(message)
+                .style(Style::new().fg(RED))
+                .wrap(Wrap { trim: true }),
+            error,
+        );
+    }
+}
+
+fn new_key_dialog(frame: &mut Frame, area: Rect, form: &NewKey, generating: bool) {
+    let inner = dialog(frame, area, "Create key file", 66, 8);
+    let [directory, name, password, confirmation, feedback] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Fill(1),
+    ])
+    .areas(inner);
+    frame.render_widget(
+        Line::styled(
+            form.browser.directory.to_string_lossy(),
+            Style::new().fg(GREEN),
+        ),
+        directory,
+    );
+    input(
+        frame,
+        name,
+        "File name",
+        &form.name,
+        "wallet.key",
+        form.field == 0,
+    );
+    input(
+        frame,
+        password,
+        "Password",
+        &"•".repeat(form.password.chars().count()),
+        "",
+        form.field == 1,
+    );
+    input(
+        frame,
+        confirmation,
+        "Confirm",
+        &"•".repeat(form.confirmation.chars().count()),
+        "",
+        form.field == 2,
+    );
+    if generating {
+        frame.render_widget(
+            Line::styled("Creating encrypted key…", Style::new().fg(GREEN)),
+            feedback,
+        );
+    } else if let Some(error) = &form.error {
+        frame.render_widget(
+            Paragraph::new(error.as_str())
+                .style(Style::new().fg(RED))
+                .wrap(Wrap { trim: true }),
+            feedback,
+        );
+    }
+}
+
+fn file_dialog(frame: &mut Frame, area: Rect, browser: &Browser) {
+    let inner = dialog(
+        frame,
+        area,
+        "Choose key file",
+        82,
+        area.height.saturating_sub(2),
+    );
+    let [directory, files, error] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(u16::from(browser.error.is_some())),
+    ])
+    .areas(inner);
+    frame.render_widget(
+        Line::styled(browser.directory.to_string_lossy(), Style::new().fg(GREEN)),
+        directory,
+    );
+    let visible = usize::from(files.height);
+    let start = (browser.cursor + 1).saturating_sub(visible);
+    let lines = browser
+        .entries
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(visible)
+        .map(|(index, entry)| {
+            let parent = browser.directory.parent() == Some(entry.path.as_path());
+            let name = if parent {
+                "..".into()
+            } else {
+                entry
+                    .path
+                    .file_name()
+                    .unwrap_or(entry.path.as_os_str())
+                    .to_string_lossy()
+            };
+            let prefix = if entry.directory { "/ " } else { "  " };
+            let mark = if index == browser.cursor {
+                "› "
+            } else {
+                "  "
+            };
+            Line::from(vec![
+                Span::styled(mark, accent(GREEN)),
+                Span::styled(prefix, accent(MAGENTA)),
+                Span::raw(name),
+            ])
+            .style(row_style(index == browser.cursor))
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines), files);
+    if let Some(message) = &browser.error {
+        frame.render_widget(Line::styled(message.as_str(), Style::new().fg(RED)), error);
+    }
+}
+
+fn input(
     frame: &mut Frame,
     area: Rect,
     label: &'static str,
     value: &str,
-    placeholder: &str,
-    cursor: bool,
+    placeholder: &'static str,
+    focused: bool,
 ) {
-    let label_width = area.width.min(11).min(area.width / 2);
-    let [key, input] =
-        Layout::horizontal([Constraint::Length(label_width), Constraint::Fill(1)]).areas(area);
-    frame.render_widget(Line::styled(label, Style::new().fg(MUTED)), key);
-    let width = input.width.saturating_sub(1 + u16::from(cursor)) as usize;
-    let shown = if value.is_empty() {
-        placeholder
-    } else {
-        tail(value, width)
-    };
-    let style = Style::new().fg(if value.is_empty() { MUTED } else { TEXT });
+    let value_width = usize::from(area.width.saturating_sub(12));
+    let start = value
+        .char_indices()
+        .rev()
+        .nth(value_width)
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
     frame.render_widget(
         Line::from(vec![
-            Span::raw(" "),
-            Span::styled(shown, style),
-            Span::styled(if cursor { "▏" } else { "" }, accent(VIOLET)),
+            Span::styled(format!("{label:<10}"), Style::new().fg(MUTED)),
+            if value.is_empty() {
+                Span::styled(placeholder, Style::new().fg(MUTED))
+            } else {
+                Span::raw(&value[start..])
+            },
+            Span::styled(if focused { "▏" } else { "" }, accent(GREEN)),
         ])
-        .style(base(ACTIVE)),
-        input,
+        .style(row_style(focused)),
+        area,
     );
 }
 
-fn metric(label: &'static str, value: String, color: Color) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(format!("{label}  "), Style::new().fg(MUTED)),
-        Span::styled(value, accent(color)),
-    ])
+fn dialog(frame: &mut Frame, area: Rect, title: &'static str, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width.saturating_sub(2));
+    let height = height.min(area.height);
+    let bounds = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, bounds);
+    panel(frame, bounds, title, MAGENTA)
 }
 
-fn panel(
-    frame: &mut Frame,
-    area: Rect,
-    title: &'static str,
-    border: Color,
-    color: Color,
-    focused: bool,
-) -> Rect {
+fn panel(frame: &mut Frame, area: Rect, title: &'static str, border: Color) -> Rect {
     let block = Block::default()
-        .title(Line::styled(
-            format!(" {title} "),
-            accent(if focused { color } else { MUTED }),
-        ))
+        .title(Line::styled(format!(" {title} "), accent(TEXT)))
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(border))
-        .style(base(PANEL));
-    let inner = block.inner(area).inner(ratatui::layout::Margin::new(1, 0));
+        .style(Style::new().bg(Color::Black));
+    let inner = block.inner(area).inner(Margin::new(1, 0));
     frame.render_widget(block, area);
     inner
 }
 
-fn blend(from: Color, to: Color, strength: u8) -> Color {
-    if strength == 0 {
-        return from;
-    }
-    let (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) = (from, to) else {
-        return to;
-    };
-    let weight = u16::from(strength);
-    let channel = |a, b| ((u16::from(a) * (255 - weight) + u16::from(b) * weight) / 255) as u8;
-    Color::Rgb(channel(r1, r2), channel(g1, g2), channel(b1, b2))
-}
-
-fn tail(value: &str, width: usize) -> &str {
-    let start = value
-        .char_indices()
-        .rev()
-        .nth(width)
-        .map_or(0, |(index, ch)| index + ch.len_utf8());
-    &value[start..]
-}
-
-fn base(background: Color) -> Style {
-    Style::new().bg(background).fg(TEXT)
-}
-
 fn accent(color: Color) -> Style {
     Style::new().fg(color).add_modifier(Modifier::BOLD)
+}
+
+fn row_style(selected: bool) -> Style {
+    if selected {
+        Style::new().fg(TEXT).bg(SELECTED)
+    } else {
+        Style::new().fg(TEXT)
+    }
+}
+
+fn dashboard(frame: &mut Frame, area: Rect, app: &App) {
+    let [node, history] = Layout::vertical([Constraint::Length(7), Constraint::Fill(1)])
+        .spacing(1)
+        .areas(area);
+    let [node, wallet] = Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)])
+        .spacing(1)
+        .areas(node);
+    let inner = panel(frame, node, "Selected node", GREEN);
+    let mut lines = Vec::new();
+    if let Some(endpoint) = app
+        .nodes
+        .active
+        .and_then(|index| app.nodes.entries.get(index))
+    {
+        let link = match app.ping.status(endpoint) {
+            ping::Status::Online(latency) => format!("{} ms", latency.as_millis()),
+            ping::Status::Offline => "Offline".into(),
+            ping::Status::Checking => "Checking…".into(),
+        };
+        lines.push(Line::from(vec![
+            Span::styled(link, accent(GREEN)),
+            Span::raw(format!("  {endpoint}")),
+        ]));
+        match &app.dashboard.stats {
+            Some(Ok(stats)) => {
+                let cpu = stats
+                    .cpu_percent
+                    .map_or("—".into(), |value| format!("{value:.1}%"));
+                let rate = stats
+                    .blocks_per_minute
+                    .map_or("—".into(), |value| format!("{value:.2} blocks/min"));
+                lines.push(Line::from(format!("CPU process  {cpu}")));
+                lines.push(Line::from(format!("Mining rate  {rate}")));
+                lines.push(Line::from(format!("Chain height {}", stats.block_height)));
+            }
+            Some(Err(error)) => lines.push(Line::styled(
+                format!("Metrics unavailable: {error}"),
+                Style::new().fg(RED),
+            )),
+            None => lines.push(Line::styled(
+                "Reading node metrics…",
+                Style::new().fg(MUTED),
+            )),
+        }
+    } else {
+        lines.push(Line::styled(
+            "Choose a node in Setup",
+            Style::new().fg(MUTED),
+        ));
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+    let wallet_title = app
+        .keys
+        .active
+        .and_then(|index| app.keys.entries.get(index))
+        .and_then(|path| path.file_name())
+        .map_or_else(
+            || "Selected wallet".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+    let inner = panel(frame, wallet, "Selected wallet", MAGENTA);
+    let wallet_lines = match &app.dashboard.wallet_balance {
+        Some(Ok(balance)) => vec![
+            Line::styled(wallet_title.as_str(), Style::new().fg(MUTED)),
+            Line::from(vec![
+                Span::styled("Balance  ", accent(MAGENTA)),
+                Span::raw(format!("{} coins", balance.balance)),
+            ]),
+            Line::from(format!("At block {}", balance.block_height)),
+        ],
+        Some(Err(error)) => vec![Line::styled(error.as_str(), Style::new().fg(RED))],
+        None if app.dashboard.wallet_unlocked() => {
+            vec![Line::styled("Reading balance…", Style::new().fg(MUTED))]
+        }
+        None if wallet_title != "Selected wallet" => vec![
+            Line::styled(wallet_title.as_str(), Style::new().fg(MUTED)),
+            Line::styled("Unlock to view balance", Style::new().fg(MUTED)),
+            Line::from("Press [u] and enter password"),
+        ],
+        None => vec![Line::styled(
+            "Choose a key in Setup",
+            Style::new().fg(MUTED),
+        )],
+    };
+    frame.render_widget(
+        Paragraph::new(wallet_lines).wrap(Wrap { trim: true }),
+        inner,
+    );
+    if app.dashboard.transactions {
+        let inner = panel(frame, history, "Transactions", MAGENTA);
+        transactions(frame, inner, app);
+    }
+}
+
+fn transactions(frame: &mut Frame, inner: Rect, app: &App) {
+    let lines = match &app.dashboard.history {
+        Some(Ok(page)) if !page.transactions.is_empty() => {
+            let visible = usize::from(inner.height.saturating_sub(2));
+            let start = (app.dashboard.cursor + 1).saturating_sub(visible);
+            let mut rows = vec![
+                Line::styled(
+                    format!(
+                        "Page {}   ↑↓/jk move   PgUp/PgDn page",
+                        app.dashboard.offset / 50 + 1
+                    ),
+                    Style::new().fg(MUTED),
+                ),
+                Line::styled(
+                    "  Status    Block  From            To              TxID",
+                    Style::new().fg(GREEN).bold(),
+                ),
+            ];
+            rows.extend(
+                page.transactions
+                    .iter()
+                    .enumerate()
+                    .skip(start)
+                    .take(visible)
+                    .map(|(index, tx)| {
+                        let selected = app.dashboard.cursor == index;
+                        let (status, color) = match TransactionStatus::try_from(tx.status) {
+                            Ok(TransactionStatus::Pending) => ("Pending", MAGENTA),
+                            Ok(TransactionStatus::Confirmed) => ("Confirmed", GREEN),
+                            Ok(TransactionStatus::Finalized) => ("Finalized", GREEN),
+                            Ok(TransactionStatus::Rejected) => ("Rejected", RED),
+                            _ => ("Unknown", MUTED),
+                        };
+                        let height = tx
+                            .block_height
+                            .map_or_else(|| "—".to_owned(), |height| height.to_string());
+                        let sender = short_address(tx.sender.as_str());
+                        let recipient = tx
+                            .recipients
+                            .first()
+                            .map_or_else(|| "—".to_owned(), |address| short_address(address));
+                        Line::from(vec![
+                            Span::styled(
+                                format!(
+                                    "{} {:<9} {:<6} {:<15} {:<15} ",
+                                    if selected { "›" } else { " " },
+                                    status,
+                                    height,
+                                    sender,
+                                    recipient,
+                                ),
+                                accent(color),
+                            ),
+                            Span::raw(tx.tx_id.as_str()),
+                        ])
+                        .style(row_style(selected))
+                    }),
+            );
+            rows
+        }
+        Some(Ok(_)) => vec![Line::styled("No transactions", Style::new().fg(MUTED))],
+        Some(Err(error)) => vec![Line::styled(error.as_str(), Style::new().fg(RED))],
+        None => vec![Line::styled(
+            if app.nodes.active.is_some() {
+                "Reading transactions…"
+            } else {
+                "Choose a node in Setup"
+            },
+            Style::new().fg(MUTED),
+        )],
+    };
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn transfer_dialog(frame: &mut Frame, area: Rect, form: &TransferForm) {
+    let inner = dialog(frame, area, "New transaction", 82, 8);
+    let [recipient, amount, password, error] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Fill(1),
+    ])
+    .areas(inner);
+    input(
+        frame,
+        recipient,
+        "Recipient",
+        &form.recipient,
+        "Wallet address",
+        form.field == 0,
+    );
+    input(
+        frame,
+        amount,
+        "Amount",
+        &form.amount,
+        "Coins",
+        form.field == 1,
+    );
+    input(
+        frame,
+        password,
+        "Password",
+        &"•".repeat(form.password.chars().count()),
+        "",
+        form.field == 2,
+    );
+    if let Some(message) = form.error {
+        frame.render_widget(
+            Paragraph::new(message)
+                .style(Style::new().fg(RED))
+                .wrap(Wrap { trim: true }),
+            error,
+        );
+    }
+}
+
+fn wallet_dialog(frame: &mut Frame, area: Rect, form: &super::WalletForm) {
+    let inner = dialog(frame, area, "Unlock wallet", 62, 6);
+    let [password, error] =
+        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
+    input(
+        frame,
+        password,
+        "Password",
+        &"•".repeat(form.password.chars().count()),
+        "",
+        true,
+    );
+    if let Some(message) = &form.error {
+        frame.render_widget(
+            Paragraph::new(message.as_str()).style(Style::new().fg(RED)),
+            error,
+        );
+    }
+}
+
+fn short_address(address: &str) -> String {
+    if address.is_empty() {
+        return "—".to_owned();
+    }
+    format!("{}…{}", &address[..8], &address[address.len() - 6..])
 }

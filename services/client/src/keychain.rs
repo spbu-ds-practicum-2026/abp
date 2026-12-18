@@ -8,6 +8,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
+use zeroize::Zeroizing;
 
 const WALLET_HEADER: &[u8] = b"PMWALLET\x01";
 const SALT_LEN: usize = 16;
@@ -32,7 +33,7 @@ impl KeychainStore {
         }
     }
 
-    pub fn write(&self, key: &[u8]) -> io::Result<()> {
+    fn write(&self, key: &[u8], replace_empty: bool) -> io::Result<()> {
         if key.is_empty() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "key is empty"));
         }
@@ -48,6 +49,11 @@ impl KeychainStore {
         let mut pending = NamedTempFile::new_in(parent)?;
         pending.write_all(key)?;
         pending.as_file().sync_all()?;
+
+        if !replace_empty {
+            pending.persist_noclobber(&self.file)?;
+            return Ok(());
+        }
 
         match OpenOptions::new().read(true).write(true).open(&self.file) {
             Ok(file) => {
@@ -68,6 +74,26 @@ impl KeychainStore {
     }
 
     pub fn create_key(&self, password: &str) -> io::Result<Ed25519KeyPair> {
+        self.generate_key(password, true)
+    }
+
+    pub fn create_new_key(&self, password: &str) -> io::Result<Ed25519KeyPair> {
+        self.generate_key(password, false)
+    }
+
+    fn generate_key(&self, password: &str, replace_empty: bool) -> io::Result<Ed25519KeyPair> {
+        let rng = SystemRandom::new();
+        let key = Ed25519KeyPair::generate_pkcs8(&rng)
+            .map_err(|_| io::Error::other("could not generate wallet key"))?;
+        self.store_key(key.as_ref(), password, replace_empty)
+    }
+
+    fn store_key(
+        &self,
+        key: &[u8],
+        password: &str,
+        replace_empty: bool,
+    ) -> io::Result<Ed25519KeyPair> {
         if password.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -75,24 +101,22 @@ impl KeychainStore {
             ));
         }
         let rng = SystemRandom::new();
-        let key = Ed25519KeyPair::generate_pkcs8(&rng)
-            .map_err(|_| io::Error::other("could not generate wallet key"))?;
-        let key_pair = self.decode_key(key.as_ref())?;
+        let key_pair = self.decode_key(key)?;
         let mut salt = [0; SALT_LEN];
         let mut nonce = [0; NONCE_LEN];
         rng.fill(&mut salt)
             .and_then(|_| rng.fill(&mut nonce))
             .map_err(|_| io::Error::other("could not generate wallet encryption parameters"))?;
-        let mut encrypted_key = key.as_ref().to_vec();
+        let mut encrypted_key = Zeroizing::new(key.to_vec());
         wallet_cipher(password, &salt)
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce),
                 Aad::from(WALLET_HEADER),
-                &mut encrypted_key,
+                &mut *encrypted_key,
             )
             .map_err(|_| io::Error::other("could not encrypt wallet key"))?;
         let file = [WALLET_HEADER, &salt, &nonce, &encrypted_key].concat();
-        self.write(&file)?;
+        self.write(&file, replace_empty)?;
         Ok(key_pair)
     }
 
@@ -103,7 +127,7 @@ impl KeychainStore {
                 format!("no wallet key in {}", self.file.display()),
             ));
         }
-        let mut file = fs::read(&self.file)?;
+        let mut file = Zeroizing::new(fs::read(&self.file)?);
         let header_len = WALLET_HEADER.len() + SALT_LEN + NONCE_LEN;
         if !file.starts_with(WALLET_HEADER) || file.len() < header_len + AES_256_GCM.tag_len() {
             return Err(io::Error::new(

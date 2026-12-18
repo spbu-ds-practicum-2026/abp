@@ -32,7 +32,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 #[command(rename_all = "snake_case")]
 enum Command {
-    /// Open the interactive wallet
+    /// Open the interactive client setup
     Tui,
 
     /// Create a wallet and print its address

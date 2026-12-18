@@ -1,3 +1,6 @@
+from time import monotonic, process_time
+
+import grpc
 import structlog
 from adaptix.conversion import allow_unlinked_optional, get_converter, link
 from core.errors import InsufficientFundsError
@@ -8,13 +11,18 @@ from grpclib.const import Status
 from node.grpc.generated.pmwallet.v1 import (
     GetBalanceRequest,
     GetBalanceResponse,
+    GetNodeStatsRequest,
+    GetNodeStatsResponse,
     GetTransactionStatusRequest,
     GetTransactionStatusResponse,
+    ListTransactionsRequest,
+    ListTransactionsResponse,
     NodeServiceBase,
     PrepareTransactionRequest,
     PrepareTransactionResponse,
     SubmitTransactionRequest,
     SubmitTransactionResponse,
+    TransactionSummary,
 )
 from node.grpc.generated.pmwallet.v1 import (
     Transaction as TransactionMessage,
@@ -45,6 +53,65 @@ transaction_to_message = get_converter(
 class NodeService(NodeServiceBase):
     def __init__(self, store: NodeStore) -> None:
         self._store = store
+        self._cpu_sample = (monotonic(), process_time())
+        self._cpu_percent: float | None = None
+        self._rate_tip: bytes | None = None
+        self._block_rate: float | None = None
+
+    async def get_node_stats(self, message: GetNodeStatsRequest) -> GetNodeStatsResponse:
+        now = monotonic()
+        elapsed = now - self._cpu_sample[0]
+        if elapsed >= 0.25:
+            cpu = process_time()
+            self._cpu_percent = 100 * (cpu - self._cpu_sample[1]) / elapsed
+            self._cpu_sample = (now, cpu)
+
+        tip = await self._store.get_tip_header()
+        tip_hash = tip.block_hash
+        if self._rate_tip != tip_hash:
+            rate = None
+            sample_complete = tip.height <= 1
+            if tip.height > 1:
+                first_height = max(1, tip.height - 11)
+                hashes = await self._store.canonical_hashes_at([first_height, tip.height])
+                if first_height in hashes and hashes.get(tip.height) == tip_hash:
+                    try:
+                        first = await self._store.read_block(
+                            hashes[first_height], emit_activity=False
+                        )
+                    except OSError, LookupError, grpc.aio.AioRpcError:
+                        first = None
+                    sample_complete = first is not None
+                    if (
+                        first is not None
+                        and (seconds := tip.timestamp - first.header.timestamp) > 0
+                    ):
+                        rate = 60 * (tip.height - first_height) / seconds
+            self._block_rate = rate
+            self._rate_tip = tip_hash if sample_complete else None
+        return GetNodeStatsResponse(
+            block_height=tip.height,
+            cpu_percent=self._cpu_percent,
+            blocks_per_minute=self._block_rate,
+        )
+
+    async def list_transactions(self, message: ListTransactionsRequest) -> ListTransactionsResponse:
+        limit = min(message.limit or 50, 100)
+        rows = await self._store.list_transactions(message.offset, limit + 1)
+        return ListTransactionsResponse(
+            transactions=[
+                TransactionSummary(
+                    tx_id=tx_id,
+                    status=RpcTransactionStatus[status.name],
+                    confirmations=confirmations,
+                    block_height=height,
+                    sender=sender,
+                    recipients=list(recipients),
+                )
+                for tx_id, status, confirmations, height, sender, recipients in rows[:limit]
+            ],
+            has_more=len(rows) > limit,
+        )
 
     async def get_balance(self, message: GetBalanceRequest) -> GetBalanceResponse:
         try:
