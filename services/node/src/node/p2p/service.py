@@ -1,5 +1,6 @@
 import asyncio
 import json
+import secrets
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from math import isfinite
@@ -39,6 +40,8 @@ class HelloMessage(TypedDict):
     genesis: str
     height: int
     tip: str
+    node_id: str
+    name: str
     address: str
     batch_blocks: bool
 
@@ -53,6 +56,25 @@ def _valid_hex_hash(value: object) -> TypeGuard[str]:
         and len(value) == 64
         and all(c in "0123456789abcdef" for c in value)
     )
+
+
+def _parse_node_id(value: object) -> str | None:
+    if (
+        isinstance(value, str)
+        and 1 <= len(value) <= 64
+        and all(c.isascii() and c.isprintable() and not c.isspace() for c in value)
+    ):
+        return value
+    return None
+
+
+def _parse_node_name(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 64 or not all(c.isprintable() for c in cleaned):
+        return ""
+    return cleaned
 
 
 async def _close_writer(writer: asyncio.StreamWriter) -> None:
@@ -70,10 +92,12 @@ class P2PService:
         self,
         store: NodeStore,
         host: str,
-        port: int,
+        port: int | None,
         advertise: PeerAddress | None,
         seeds: Iterable[PeerAddress] = (),
         *,
+        node_id: str | None = None,
+        node_name: str = "",
         interval: float = 5.0,
         mempool_interval: float = 30.0,
     ) -> None:
@@ -81,18 +105,21 @@ class P2PService:
         self.host = host
         self.port = port
         self.advertised_peer = advertise
+        self.node_id = node_id or getattr(store, "node_id", None) or ""
+        self.node_name = node_name.strip()
         self.interval = interval
         self.mempool_interval = mempool_interval
         self._discovered = asyncio.Event()
         self.peers = set(seeds)
         self.server: asyncio.Server | None = None
+        self._started = False
         self._sync_task: asyncio.Task[None] | None = None
         self._connections: set[asyncio.Task[None]] = set()
         self._peer_lock = asyncio.Lock()
         self._outgoing: dict[PeerAddress, asyncio.Task[None]] = {}
         self.on_activity: Callable[[str, bool, str, str | None], None] | None = None
         self._activity_observers: set[Callable[[str, bool, str, str | None], None]] = set()
-        self.sessions: dict[PeerAddress, Session] = {}
+        self.sessions: dict[str, Session] = {}
         self.failures: dict[PeerAddress, str] = {}
 
     def subscribe_activity(self, callback: Callable[[str, bool, str, str | None], None]):
@@ -109,31 +136,64 @@ class P2PService:
             except Exception:  # noqa: BLE001 - diagnostics must never disconnect a peer
                 log.warning("P2P activity observer failed")
 
+    def _default_port(self) -> int:
+        if self.port:
+            return self.port
+        if self.server is not None and self.server.sockets:
+            return self.server.sockets[0].getsockname()[1]
+        return 0
+
+    def _parse_peer_address(self, address: object) -> PeerAddress | None:
+        if not isinstance(address, str) or not address.strip():
+            return None
+        try:
+            return PeerAddress.parse(address, self._default_port())
+        except ValueError:
+            return None
+
+    def _connected_addresses(self) -> set[PeerAddress]:
+        return {
+            session.peer_address
+            for session in self.sessions.values()
+            if session.peer_address is not None
+        }
+
     async def start(self) -> None:
-        if self.server is not None:
+        if self._started:
             raise RuntimeError("P2P service is already running")
+        if not self.node_id:
+            self.node_id = (
+                await self.store.get_node_id()
+                if hasattr(self.store, "get_node_id")
+                else secrets.token_hex(8)
+            )
         for peer in await self.store.get_known_peers():
             if len(self.peers) >= MAX_PEERS:
                 break
             if peer != self.advertised_peer and not peer.session_only:
                 self.peers.add(peer)
 
-        server = await asyncio.start_server(self._accept, self.host, self.port, start_serving=False)
-        self.server = server
-        try:
-            await server.start_serving()
-        except OSError, asyncio.CancelledError:
-            await self.close()
-            raise
+        if self.port is not None:
+            server = await asyncio.start_server(
+                self._accept, self.host, self.port, start_serving=False
+            )
+            self.server = server
+            try:
+                await server.start_serving()
+            except OSError, asyncio.CancelledError:
+                await self.close()
+                raise
+        self._started = True
         self._sync_task = asyncio.create_task(self._run())
 
     async def close(self) -> None:
-        server = self.server
-        if server is None:
+        if not self._started and self.server is None:
             return
-        server.close()
-        # A peer may stop reading while a response is still buffered.
-        server.abort_clients()
+        server = self.server
+        if server is not None:
+            server.close()
+            # A peer may stop reading while a response is still buffered.
+            server.abort_clients()
 
         tasks = self._connections.union(self._outgoing.values())
         if self._sync_task is not None:
@@ -141,19 +201,18 @@ class P2PService:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        await server.wait_closed()
+        if server is not None:
+            await server.wait_closed()
         self._sync_task = None
         self._outgoing.clear()
         self.server = None
+        self._started = False
 
     async def _remember(self, address: object) -> None:
-        if not isinstance(address, str) or len(self.peers) >= MAX_PEERS:
+        if len(self.peers) >= MAX_PEERS:
             return
-        try:
-            peer = PeerAddress.parse(address, self.port)
-        except ValueError:
-            return
-        if peer.session_only:
+        peer = self._parse_peer_address(address)
+        if peer is None or peer.session_only:
             return
         async with self._peer_lock:
             if peer == self.advertised_peer or peer in self.peers or len(self.peers) >= MAX_PEERS:
@@ -163,10 +222,10 @@ class P2PService:
             self._discovered.set()
 
     def _announce_peer(self, peer: PeerAddress) -> None:
-        if peer.session_only or (self.advertised_peer and self.advertised_peer.session_only):
+        if peer.session_only or self.advertised_peer is None or self.advertised_peer.session_only:
             return
-        for address, session in self.sessions.items():
-            if address != peer and session.remote_interval is not None:
+        for session in self.sessions.values():
+            if session.peer_address != peer and session.remote_interval is not None:
                 session.announce_peer(peer)
 
     async def _hello(self) -> HelloMessage:
@@ -177,6 +236,8 @@ class P2PService:
             "genesis": genesis.hex(),
             "height": height,
             "tip": tip.hex(),
+            "node_id": self.node_id,
+            "name": self.node_name,
             "address": str(self.advertised_peer) if self.advertised_peer else "",
             "batch_blocks": True,
         }
@@ -209,23 +270,31 @@ class P2PService:
             hello = await receive(reader)
             local = await self._hello()
             height = await self._check_peer_hello(hello, local["genesis"])
-            if (
-                hello.get("stream") is True
-                and isinstance(hello.get("address"), str)
-                and hello["address"]
-            ):
-                peer = PeerAddress.parse(hello["address"], self.port)
+            remote_address = self._parse_peer_address(hello.get("address"))
+            remote_node_id = _parse_node_id(hello.get("node_id"))
+            peer_id = remote_node_id or (
+                str(remote_address) if remote_address is not None else None
+            )
+            if hello.get("stream") is True and peer_id is not None:
                 await send(
                     writer, {**local, "stream": True, "mempool_interval": self.mempool_interval}
                 )
                 remote_tip = hello.get("tip") if _valid_hex_hash(hello.get("tip")) else None
+                dialable = (
+                    None
+                    if remote_address is None or remote_address.session_only
+                    else remote_address
+                )
                 await self._session(
                     reader,
                     writer,
-                    peer,
+                    peer_id,
                     height,
                     hello.get("mempool_interval"),
                     outgoing=False,
+                    peer_address=dialable,
+                    peer_name=_parse_node_name(hello.get("name")),
+                    has_remote_node_id=remote_node_id is not None,
                     remote_tip=remote_tip,
                     batch_blocks=hello.get("batch_blocks") is True,
                 )
@@ -246,8 +315,8 @@ class P2PService:
     async def _respond(self, request: Message) -> Message:
         match request.get("type"):
             case "peers":
-                if self.advertised_peer and self.advertised_peer.session_only:
-                    # Local seeds can be loopback addresses inside a container.
+                if self.advertised_peer is None or self.advertised_peer.session_only:
+                    # Outbound-only nodes may use local/container seed addresses.
                     return {"peers": []}
                 return {"peers": [str(peer) for peer in self.peers]}
             case "hashes":
@@ -340,8 +409,9 @@ class P2PService:
 
     async def _run(self) -> None:
         while True:
+            connected = self._connected_addresses()
             for peer in self.peers:
-                if peer in self.sessions or peer in self._outgoing:
+                if peer in connected or peer in self._outgoing:
                     continue
                 task = asyncio.create_task(self._sync(peer))
                 self._outgoing[peer] = task
@@ -354,15 +424,20 @@ class P2PService:
         self,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
-        peer: PeerAddress,
+        peer_id: str,
         height: int,
         remote_interval: object,
         *,
         outgoing: bool,
+        peer_address: PeerAddress | None = None,
+        peer_name: str = "",
+        has_remote_node_id: bool = True,
         remote_tip: str | None = None,
         batch_blocks: bool = False,
     ) -> None:
-        if peer == self.advertised_peer:
+        if peer_id == self.node_id or (
+            peer_address is not None and peer_address == self.advertised_peer
+        ):
             return
         if remote_interval is not None and (
             type(remote_interval) not in (float, int)
@@ -370,10 +445,15 @@ class P2PService:
             or not isfinite(remote_interval)
         ):
             raise ProtocolError("Invalid announcement interval")
-        previous = self.sessions.get(peer)
+        previous = self.sessions.get(peer_id)
         if previous:
             # Simultaneous dials must pick the same TCP connection at both ends.
-            prefer_outgoing = str(self.advertised_peer) < str(peer)
+            local_key = (
+                self.node_id
+                if has_remote_node_id
+                else (str(self.advertised_peer) if self.advertised_peer else self.node_id)
+            )
+            prefer_outgoing = local_key < peer_id
             if previous.outgoing == outgoing or outgoing != prefer_outgoing:
                 return
             previous.writer.close()
@@ -383,24 +463,32 @@ class P2PService:
             self,
             outgoing,
             remote_interval,
-            peer,
+            peer_id,
+            peer_address=peer_address,
+            peer_name=peer_name,
             remote_height=height,
             remote_tip=remote_tip,
             supports_batch_blocks=batch_blocks,
         )
-        self.failures.pop(peer, None)
-        self.sessions[peer] = session
+        if peer_address is not None:
+            self.failures.pop(peer_address, None)
+        self.sessions[peer_id] = session
         session.observe(outgoing, "connected")
-        if not previous:
-            self._announce_peer(peer)
-        log.info("P2P stream connected", peer=str(peer), outgoing=outgoing)
+        if not previous and peer_address is not None and not peer_address.session_only:
+            self._announce_peer(peer_address)
+        log.info(
+            "P2P stream connected",
+            peer=peer_id,
+            name=peer_name or None,
+            outgoing=outgoing,
+        )
         try:
             await session.run(height)
         finally:
-            if self.sessions.get(peer) is session:
-                del self.sessions[peer]
+            if self.sessions.get(peer_id) is session:
+                del self.sessions[peer_id]
                 session.observe(outgoing, "disconnected")
-                log.info("P2P stream disconnected", peer=str(peer))
+                log.info("P2P stream disconnected", peer=peer_id, name=peer_name or None)
 
     async def _sync(self, peer: PeerAddress) -> None:
         stage = "tcp"
@@ -415,7 +503,7 @@ class P2PService:
                     writer,
                     {
                         **local,
-                        "stream": bool(local["address"]),
+                        "stream": True,
                         "mempool_interval": self.mempool_interval,
                     },
                 )
@@ -427,14 +515,19 @@ class P2PService:
                 self.failures.pop(peer, None)
                 remote_tip = hello.get("tip") if _valid_hex_hash(hello.get("tip")) else None
                 batch_blocks = hello.get("batch_blocks") is True
-                if hello.get("stream") is True and local["address"]:
+                remote_node_id = _parse_node_id(hello.get("node_id"))
+                peer_id = remote_node_id or str(peer)
+                if hello.get("stream") is True:
                     await self._session(
                         reader,
                         writer,
-                        peer,
+                        peer_id,
                         height,
                         hello.get("mempool_interval"),
                         outgoing=True,
+                        peer_address=peer,
+                        peer_name=_parse_node_name(hello.get("name")),
+                        has_remote_node_id=remote_node_id is not None,
                         remote_tip=remote_tip,
                         batch_blocks=batch_blocks,
                     )
@@ -447,7 +540,7 @@ class P2PService:
             finally:
                 await _close_writer(writer)
         except (EOFError, OSError, ValueError, RecursionError, grpc.aio.AioRpcError) as error:
-            if peer not in self.sessions:
+            if peer not in self._connected_addresses():
                 self.failures[peer] = stage
             log.debug("Peer synchronization failed", peer=str(peer), error=str(error))
         except Exception:

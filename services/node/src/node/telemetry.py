@@ -74,9 +74,12 @@ class TelemetryService:
             else HttpTelemetrySink(config.telemetry_url, config.telemetry_token)
         )
         self.address = str(config.advertised_peer) if config.advertised_peer else ""
+        store_id = getattr(store, "node_id", None)
+        p2p_id = getattr(p2p, "node_id", None) if p2p else None
         self.node_id = (
-            config.telemetry_id.strip() or self.address or f"{config.http_host}:{config.http_port}"
+            store_id or p2p_id or self.address or f"{config.http_host}:{config.http_port}"
         )
+        self.node_name = getattr(config, "node_name", "").strip() or self.address or self.node_id
         self.activity = deque(maxlen=64)
         self.ready = asyncio.Event()
         self.task: asyncio.Task | None = None
@@ -133,6 +136,10 @@ class TelemetryService:
     async def start(self):
         if self.task is not None:
             raise RuntimeError("Telemetry service is already running")
+        if hasattr(self.store, "get_node_id") and getattr(self.store, "node_id", None) is None:
+            self.node_id = await self.store.get_node_id()
+            if not getattr(self.config, "node_name", "").strip() and not self.address:
+                self.node_name = self.node_id
         if self.p2p:
             self._unsubscribe = self.p2p.subscribe_activity(self.observe)
         if self.storage is not None:
@@ -168,19 +175,26 @@ class TelemetryService:
     async def _snapshot(self, batch):
         genesis, height, tip = await self.store.canonical_summary()
         peers = []
+        sessions = []
         if self.p2p:
-            peers = sorted(map(str, self.p2p.sessions))
-            peers.extend(sorted(map(str, self.p2p.peers.difference(self.p2p.sessions))))
+            connected_addresses = {
+                session.peer_address
+                for session in self.p2p.sessions.values()
+                if session.peer_address is not None
+            }
+            sessions = sorted(self.p2p.sessions)
+            peers = [*sessions, *sorted(map(str, self.p2p.peers - connected_addresses))]
         snapshot = {
             "activity": batch,
             "id": self.node_id,
+            "name": self.node_name,
             "address": self.address,
             "genesis": genesis.hex(),
             "height": height,
             "tip": tip.hex(),
             "mempool": await self.store.pending_count(),
             "peers": peers[:MAX_PEERS],
-            "sessions": sorted(map(str, self.p2p.sessions))[:MAX_PEERS] if self.p2p else [],
+            "sessions": sessions[:MAX_PEERS],
         }
         if self.storage is not None:
             rows = await self.storage.shard_summary()

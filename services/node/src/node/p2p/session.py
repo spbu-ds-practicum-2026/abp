@@ -80,15 +80,20 @@ class Session(Link):
         service: P2PService,
         outgoing: bool,
         remote_interval: float | None,
-        peer: PeerAddress,
+        peer_id: str,
         *,
+        peer_address: PeerAddress | None = None,
+        peer_name: str = "",
         remote_height: int | None = None,
         remote_tip: str | None = None,
         supports_batch_blocks: bool = False,
     ):
         super().__init__(reader, writer)
         self.service = service
-        self.peer = str(peer)
+        self.peer = peer_id
+        self.peer_id = peer_id
+        self.peer_address = peer_address
+        self.peer_name = peer_name
         self.remote_interval = remote_interval
         self._pull_pending = False
         self._last_inventory = asyncio.get_running_loop().time()

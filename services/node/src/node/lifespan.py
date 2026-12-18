@@ -41,12 +41,26 @@ async def node_lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 grpc_log.info(
                     "Mining API listening", address=f"{config.mining_host}:{config.mining_port}"
                 )
+                store = await container.get(NodeStore)
+                node_log.info(
+                    "Node identity",
+                    node_id=store.node_id,
+                    name=config.node_name or None,
+                )
                 p2p = None
-                if config.p2p_port:
+                if config.p2p_enabled:
                     p2p = await container.get(P2PService)
-                    node_log.info("P2P listening", address=f"{config.p2p_host}:{config.p2p_port}")
+                    if config.p2p_port:
+                        node_log.info(
+                            "P2P listening",
+                            address=f"{config.p2p_host}:{config.p2p_port}",
+                            advertise=str(config.advertised_peer)
+                            if config.advertised_peer
+                            else None,
+                        )
+                    else:
+                        node_log.info("P2P outbound-only", seeds=len(config.seed_peers))
                 if config.telemetry_url:
-                    store = await container.get(NodeStore)
                     storage = await container.get(BlockStorage)
                     await stack.enter_async_context(
                         TelemetryService(

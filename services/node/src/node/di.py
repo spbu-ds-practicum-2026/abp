@@ -51,9 +51,11 @@ class NodeProvider(Provider):
         service = P2PService(
             store,
             config.p2p_host,
-            config.p2p_port,
+            config.p2p_port or None,
             config.advertised_peer,
             config.seed_peers,
+            node_id=store.node_id,
+            node_name=config.node_name,
             interval=config.p2p_interval,
             mempool_interval=config.p2p_mempool_interval,
         )

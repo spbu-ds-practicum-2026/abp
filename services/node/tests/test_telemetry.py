@@ -11,7 +11,7 @@ class TelemetryTest(unittest.IsolatedAsyncioTestCase):
     async def test_failed_delivery_retries_batch_and_keeps_new_events(self):
         config = SimpleNamespace(
             advertised_peer="node:1",
-            telemetry_id="",
+            node_name="seed-1",
             http_host="",
             http_port=0,
             telemetry_url="",
@@ -19,6 +19,8 @@ class TelemetryTest(unittest.IsolatedAsyncioTestCase):
         )
 
         class Store:
+            node_id = "0123456789abcdef"
+
             async def canonical_summary(self):
                 return bytes(32), 0, bytes(32)
 
@@ -60,7 +62,7 @@ class TelemetryTest(unittest.IsolatedAsyncioTestCase):
     async def test_service_lifecycle_and_independent_observers(self):
         config = SimpleNamespace(
             advertised_peer="node:1",
-            telemetry_id="",
+            node_name="",
             http_host="",
             http_port=0,
             telemetry_url="",
@@ -68,6 +70,8 @@ class TelemetryTest(unittest.IsolatedAsyncioTestCase):
         )
 
         class Store:
+            node_id = "fedcba9876543210"
+
             async def canonical_summary(self):
                 return bytes(32), 0, bytes(32)
 
@@ -104,8 +108,8 @@ class TelemetryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_reports_shard_and_mining_activity(self):
         config = SimpleNamespace(
-            advertised_peer="node:1",
-            telemetry_id="",
+            advertised_peer=None,
+            node_name="my-laptop",
             http_host="",
             http_port=0,
             telemetry_url="",
@@ -113,6 +117,8 @@ class TelemetryTest(unittest.IsolatedAsyncioTestCase):
         )
 
         class Store:
+            node_id = "aabbccddeeff0011"
+
             async def canonical_summary(self):
                 return bytes(32), 2, bytes(32)
 
@@ -165,6 +171,9 @@ class TelemetryTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(storage.on_shard_activity)
         self.assertIsNone(mining.on_mining_activity)
         second = snapshots[1]
+        self.assertEqual(second["id"], "aabbccddeeff0011")
+        self.assertEqual(second["name"], "my-laptop")
+        self.assertEqual(second["address"], "")
         self.assertEqual([e["kind"] for e in second["activity"]], ["PutBlock", "SubmitBlock"])
         self.assertEqual(second["shards"][0]["writes"], 1)
         self.assertEqual(len(second["blocks"]), 1)
