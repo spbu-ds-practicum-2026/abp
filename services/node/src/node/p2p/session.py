@@ -97,9 +97,6 @@ class Session(Link):
         self._sync_pending = False
 
     def observe(self, outbound: bool, kind: object, ref: str | None = None) -> None:
-        callback = self.service.on_activity
-        if callback is None:
-            return
         # No peer-controlled payloads, signatures or arbitrary labels in telemetry.
         if kind not in (
             "heartbeat",
@@ -121,10 +118,7 @@ class Session(Link):
             "disconnected",
         ):
             kind = "reply" if kind is None else "unknown"
-        try:
-            callback(self.peer, outbound, str(kind), ref)
-        except Exception:  # noqa: BLE001 - diagnostics must never disconnect a peer
-            log.warning("P2P activity observer failed")
+        self.service.emit_activity(self.peer, outbound, str(kind), ref)
 
     async def _send(self, message: Message, ref: str | None = None) -> None:
         await send(self.writer, message)

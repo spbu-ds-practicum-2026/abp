@@ -80,8 +80,23 @@ class P2PService:
         self._peer_lock = asyncio.Lock()
         self._outgoing: dict[PeerAddress, asyncio.Task[None]] = {}
         self.on_activity: Callable[[str, bool, str, str | None], None] | None = None
+        self._activity_observers: set[Callable[[str, bool, str, str | None], None]] = set()
         self.sessions: dict[PeerAddress, Session] = {}
         self.failures: dict[PeerAddress, str] = {}
+
+    def subscribe_activity(self, callback: Callable[[str, bool, str, str | None], None]):
+        self._activity_observers.add(callback)
+        return lambda: self._activity_observers.discard(callback)
+
+    def emit_activity(self, peer: str, outbound: bool, kind: str, ref: str | None) -> None:
+        callbacks = set(self._activity_observers)
+        if self.on_activity is not None:
+            callbacks.add(self.on_activity)
+        for callback in callbacks:
+            try:
+                callback(peer, outbound, kind, ref)
+            except Exception:  # noqa: BLE001 - diagnostics must never disconnect a peer
+                log.warning("P2P activity observer failed")
 
     async def start(self) -> None:
         if self.server is not None:
