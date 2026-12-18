@@ -32,9 +32,10 @@ uv sync --locked --all-packages
 
 Корневой `compose.yaml` запускает ноду с P2P и отдельный шард. Нода сохраняет адреса найденных пиров в SQLite. Настройки стенда описаны в разделе [«Обмен между узлами»](services/node/README.md#обмен-между-узлами).
 
-При необходимости скопируй `.env.example` в `.env` и измени настройки.
+Скопируй `.env.node.example` в `.env` и при необходимости измени настройки.
 
 ```bash
+cp .env.node.example .env
 docker compose up --build --wait
 ```
 
@@ -58,8 +59,9 @@ Rust-типы клиента генерируются при Cargo build
 docker compose --env-file .env.obs -f compose.obs.yaml up -d --build
 ```
 
-Для локального запуска нужны Node.js 22.12+ и Python-окружение
-репозитория.
+Для подключения телеметрии ноды укажи в её настройках `TELEMETRY_URL` и тот же
+`TELEMETRY_TOKEN`. Настройки ноды и панели можно хранить в отдельных файлах.
+Для локального запуска нужны Node.js 22.12+ и Python-окружение репозитория.
 
 ```bash
 npm --prefix services/obs/frontend ci
