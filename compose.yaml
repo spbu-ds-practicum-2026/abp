@@ -33,7 +33,7 @@ services:
       TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:-}
       P2P_PORT: *p2p-port
       P2P_ADVERTISE: ${P2P_ADVERTISE:-}
-      P2P_SEEDS: ${P2P_SEEDS:-}
+      P2P_SEEDS: ${P2P_SEEDS-node.pmwallet.m-xim.ru:6001}
       P2P_INTERVAL: ${P2P_INTERVAL:-5}
       P2P_MEMPOOL_INTERVAL: ${P2P_MEMPOOL_INTERVAL:-30}
     configs:
