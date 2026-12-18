@@ -7,6 +7,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import structlog
 
 from node.config import NodeConfig
+from node.p2p.address import MAX_PEERS
 from node.p2p.service import P2PService
 from node.store import NodeStore
 
@@ -37,6 +38,11 @@ async def report_nodes(config: NodeConfig, store: NodeStore, p2p: P2PService | N
     while True:
         try:
             genesis, height, tip = await store.canonical_summary()
+            peers = []
+            if p2p:
+                # Include connected NAT clients without publishing them for discovery.
+                peers = sorted(map(str, p2p.sessions))
+                peers.extend(sorted(map(str, p2p.peers.difference(p2p.sessions))))
             snapshot = {
                 "id": node_id,
                 "address": address,
@@ -44,7 +50,7 @@ async def report_nodes(config: NodeConfig, store: NodeStore, p2p: P2PService | N
                 "height": height,
                 "tip": tip.hex(),
                 "mempool": await store.pending_count(),
-                "peers": sorted(map(str, p2p.peers)) if p2p else [],
+                "peers": peers[:MAX_PEERS],
             }
             await asyncio.to_thread(
                 post_snapshot, config.telemetry_url, config.telemetry_token, snapshot

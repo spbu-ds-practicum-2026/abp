@@ -328,6 +328,31 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             await store.submit_transaction(tx)
         return tx
 
+    async def test_outbound_only_peer_exchanges_data_without_publishing_local_seeds(self):
+        a, pa = await self.node("public")
+        b, pb = await self.node("private")
+        pb.advertised_peer = PeerAddress("node-1.invalid", 6101)
+        await self.connect_stream(pa, pb)
+        self.assertNotIn(pb.advertised_peer, pa.peers)
+        self.assertNotIn(pb.advertised_peer, await a.get_known_peers())
+        self.assertEqual(await pb._respond({"type": "peers"}), {"peers": []})
+        block = Miner().build_next_block(await b.get_tip_block(), (), "ab" * 32)
+        await b.submit_mined_block(block)
+
+        async def first():
+            return (await a.get_tip_header()).height == 1
+
+        await self.until(first)
+        child = Miner().build_next_block(block, (), "ab" * 32)
+        await a.submit_mined_block(child)
+
+        async def second():
+            return (await b.get_tip_header()).height == 2 and pb.sessions[
+                pa.advertised_peer
+            ].remote_tip == child.block_hash.hex()
+
+        await self.until(second)
+
     async def test_new_peer_hint_connects_without_peer_poll(self):
         _, pa = await self.node("n1")
         _, pb = await self.node("n2")
