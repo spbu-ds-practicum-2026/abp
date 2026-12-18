@@ -191,6 +191,8 @@ class TelemetryService:
                 row["last_op"] = stats.get("last_op")
                 row["last_height"] = stats.get("last_height")
             snapshot["shards"] = rows
+            if hasattr(self.storage, "chain_blocks"):
+                snapshot["blocks"] = await self.storage.chain_blocks(limit=48)
         if self.mining is not None:
             snapshot["miner"] = {
                 "active": time.monotonic() - self._miner_stats["last_seen"] < 60,

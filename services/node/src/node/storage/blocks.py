@@ -25,13 +25,19 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    func,
     select,
 )
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from node.allocation import AllocationConfig
-from node.storage.canonical import CANONICAL_TABLES, CanonicalState
+from node.storage.canonical import (
+    CANONICAL_TABLES,
+    CanonicalState,
+    canonical_blocks,
+    canonical_transactions,
+)
 from node.storage.db import Base, sqlite_engine
 from node.storage.peers import known_peers
 
@@ -394,7 +400,64 @@ class BlockStorage:
                 .on_conflict_do_nothing(index_elements=[block_index.c.block_hash])
             )
 
-    async def read_block(self, block_hash: bytes) -> bytes | None:
+    async def save_validated_blocks_batch(self, blocks: list[Block]) -> None:
+        """Persist a contiguous list of validated blocks to shards and publish their index rows."""
+        if not blocks:
+            return
+        targets: list[tuple[Block, int, bytes, bytes | None, str, bytes]] = []
+        async with self._engine.connect() as db:
+            for block in blocks:
+                height = block.header.height
+                block_hash = block.block_hash
+                validate_block_key(height, block_hash)
+                parent = bytes.fromhex(block.header.prev_hash) if height else None
+                endpoint = await self._assigned_endpoint(db, height)
+                targets.append((block, height, block_hash, parent, endpoint or "", block.to_bytes()))
+
+        resolved: list[tuple[Block, int, bytes, bytes | None, str, bytes]] = []
+        for block, height, block_hash, parent, endpoint, payload in targets:
+            if not endpoint:
+                endpoint = await self._allocate_endpoint(height)
+            resolved.append((block, height, block_hash, parent, endpoint, payload))
+
+        semaphore = asyncio.Semaphore(16)
+
+        async def put_one(height: int, block_hash: bytes, endpoint: str, payload: bytes) -> None:
+            async with semaphore:
+                await self._shard_for_endpoint(endpoint).PutBlock(
+                    PutBlockRequest(height=height, block_hash=block_hash, payload=payload)
+                )
+            if self.on_shard_activity:
+                self.on_shard_activity(endpoint, "PutBlock", height, block_hash.hex())
+
+        await asyncio.gather(
+            *(
+                put_one(height, block_hash, endpoint, payload)
+                for _, height, block_hash, _, endpoint, payload in resolved
+            )
+        )
+        rows = [
+            {"block_hash": block_hash, "height": height, "prev_hash": parent}
+            for _, height, block_hash, parent, _, _ in resolved
+        ]
+        async with self._engine.begin() as db:
+            await db.execute(
+                insert(block_index)
+                .values(rows)
+                .on_conflict_do_nothing(index_elements=[block_index.c.block_hash])
+            )
+
+    async def _fetch_from_shard(
+        self, endpoint: str, height: int, block_hash: bytes, *, emit_activity: bool = True
+    ) -> bytes:
+        response = await self._shard_for_endpoint(endpoint).GetBlock(
+            GetBlockRequest(height=height, block_hash=block_hash)
+        )
+        if emit_activity and self.on_shard_activity:
+            self.on_shard_activity(endpoint, "GetBlock", height, block_hash.hex())
+        return response.payload
+
+    async def read_block(self, block_hash: bytes, *, emit_activity: bool = True) -> bytes | None:
         """Return the serialized block for a hash published in the local index."""
         async with self._engine.connect() as db:
             height = await db.scalar(
@@ -405,16 +468,209 @@ class BlockStorage:
             endpoint = await self._assigned_endpoint(db, height)
         if endpoint is None:
             raise LookupError(f"Для высоты {height} не настроен сегмент")
-        response = await self._shard_for_endpoint(endpoint).GetBlock(
-            GetBlockRequest(height=height, block_hash=block_hash)
+        return await self._fetch_from_shard(
+            endpoint, height, block_hash, emit_activity=emit_activity
         )
-        if self.on_shard_activity:
-            self.on_shard_activity(endpoint, "GetBlock", height, block_hash.hex())
-        return response.payload
+
+    @staticmethod
+    def _placement_lookup(
+        segments: list[Row],
+    ) -> tuple[list[int], list[tuple[int, int, str, str]]]:
+        intervals = [
+            (
+                row.height_from,
+                row.height_to,
+                row.grpc_endpoint,
+                f"{row.height_from}–{row.height_to - 1}",
+            )
+            for row in segments
+        ]
+        starts = [item[0] for item in intervals]
+        return starts, intervals
+
+    @staticmethod
+    def _locate(
+        height: int, starts: list[int], intervals: list[tuple[int, int, str, str]]
+    ) -> tuple[str | None, str | None]:
+        idx = bisect_right(starts, height) - 1
+        if idx >= 0 and height < intervals[idx][1]:
+            return intervals[idx][2], intervals[idx][3]
+        return None, None
 
     async def shard_summary(self) -> list[dict]:
         """Return configured shard endpoints, assigned height segments, and stored block counts."""
         async with self._engine.connect() as db:
+            pool = list(
+                (
+                    await db.scalars(
+                        select(shard_pool.c.grpc_endpoint).order_by(shard_pool.c.position)
+                    )
+                ).all()
+            )
+            policy = (await db.execute(select(allocation_policy))).one_or_none()
+            segments = list(
+                (
+                    await db.execute(
+                        select(
+                            segment_placement.c.height_from,
+                            segment_placement.c.height_to,
+                            segment_placement.c.grpc_endpoint,
+                        ).order_by(segment_placement.c.height_from)
+                    )
+                ).all()
+            )
+            canonical = {
+                row.height: row.block_hash
+                for row in await db.execute(
+                    select(canonical_blocks.c.height, canonical_blocks.c.block_hash)
+                )
+            }
+            indexed = list(
+                (
+                    await db.execute(select(block_index.c.height, block_index.c.block_hash))
+                ).all()
+            )
+            pending_rows = list(
+                (await db.execute(select(pending_blocks.c.block_hash, pending_blocks.c.payload)))
+                .all()
+            )
+        endpoints = list(dict.fromkeys([*pool, *(row.grpc_endpoint for row in segments)]))
+        range_size = policy.range_size if policy is not None else None
+        segment_size = policy.segment_size if policy is not None else None
+        by_endpoint: dict[str, dict] = {
+            ep: {
+                "endpoint": ep,
+                "segments": [],
+                "blocks": 0,
+                "canonical_blocks": 0,
+                "fork_blocks": 0,
+                "min_height": None,
+                "max_height": None,
+                "pending": 0,
+                "range_size": range_size,
+                "segment_size": segment_size,
+            }
+            for ep in endpoints
+        }
+        starts, intervals = self._placement_lookup(segments)
+        for row in segments:
+            by_endpoint[row.grpc_endpoint]["segments"].append(
+                f"{row.height_from}–{row.height_to - 1}"
+            )
+        for height, block_hash in indexed:
+            ep, _ = self._locate(height, starts, intervals)
+            if ep is None:
+                continue
+            entry = by_endpoint[ep]
+            entry["blocks"] += 1
+            if canonical.get(height) == block_hash:
+                entry["canonical_blocks"] += 1
+            else:
+                entry["fork_blocks"] += 1
+            if entry["min_height"] is None or height < entry["min_height"]:
+                entry["min_height"] = height
+            if entry["max_height"] is None or height > entry["max_height"]:
+                entry["max_height"] = height
+        unassigned_pending = 0
+        for _, payload in pending_rows:
+            ep = None
+            try:
+                height = json.loads(payload).get("header", {}).get("height")
+                if isinstance(height, int):
+                    ep, _ = self._locate(height, starts, intervals)
+            except (ValueError, TypeError):
+                pass
+            if ep is not None and ep in by_endpoint:
+                by_endpoint[ep]["pending"] += 1
+            else:
+                unassigned_pending += 1
+        if unassigned_pending:
+            for entry in by_endpoint.values():
+                entry["pending"] += unassigned_pending
+        return list(by_endpoint.values())
+
+    async def chain_blocks(self, limit: int = 64) -> list[dict]:
+        """Return recent canonical blocks together with fork/side-branch blocks."""
+        async with self._engine.connect() as db:
+            segments = list(
+                (
+                    await db.execute(
+                        select(
+                            segment_placement.c.height_from,
+                            segment_placement.c.height_to,
+                            segment_placement.c.grpc_endpoint,
+                        ).order_by(segment_placement.c.height_from)
+                    )
+                ).all()
+            )
+            canonical = {
+                row.height: row.block_hash
+                for row in await db.execute(
+                    select(canonical_blocks.c.height, canonical_blocks.c.block_hash)
+                )
+            }
+            indexed = list(
+                (
+                    await db.execute(
+                        select(
+                            block_index.c.height,
+                            block_index.c.block_hash,
+                            block_index.c.prev_hash,
+                        ).order_by(block_index.c.height, block_index.c.block_hash)
+                    )
+                ).all()
+            )
+            tx_counts = {
+                row.block_hash: row.tx_count
+                for row in await db.execute(
+                    select(
+                        canonical_transactions.c.block_hash,
+                        func.count().label("tx_count"),
+                    ).group_by(canonical_transactions.c.block_hash)
+                )
+            }
+        if not indexed:
+            return []
+        max_height = max(canonical, default=max(row.height for row in indexed))
+        min_window = max(0, max_height - max(1, limit) + 1)
+        by_hash = {row.block_hash: row for row in indexed}
+        selected: dict[bytes, Row] = {}
+        for row in indexed:
+            is_main = canonical.get(row.height) == row.block_hash
+            if row.height >= min_window or not is_main:
+                selected[row.block_hash] = row
+                if not is_main and row.prev_hash in by_hash:
+                    # Ensure the direct branch point is always visible alongside a fork.
+                    selected.setdefault(row.prev_hash, by_hash[row.prev_hash])
+        rows = sorted(
+            selected.values(),
+            key=lambda r: (r.height, canonical.get(r.height) != r.block_hash, r.block_hash),
+        )
+        max_entries = max(limit * 2, 128)
+        if len(rows) > max_entries:
+            rows = rows[-max_entries:]
+        starts, intervals = self._placement_lookup(segments)
+        result = []
+        for row in rows:
+            endpoint, segment = self._locate(row.height, starts, intervals)
+            is_main = canonical.get(row.height) == row.block_hash
+            result.append(
+                {
+                    "height": row.height,
+                    "hash": row.block_hash.hex(),
+                    "prev_hash": row.prev_hash.hex() if row.prev_hash else None,
+                    "main": is_main,
+                    "shard": endpoint,
+                    "segment": segment,
+                    "tx_count": tx_counts.get(row.block_hash, 0) if is_main else None,
+                }
+            )
+        return result
+
+    async def shard_details(self, *, block_limit: int = 32) -> dict:
+        """Return detailed shard placement, pending writes, and stored block metadata."""
+        async with self._engine.connect() as db:
+            policy_row = (await db.execute(select(allocation_policy))).one_or_none()
             pool = list(
                 (
                     await db.scalars(
@@ -428,27 +684,132 @@ class BlockStorage:
                         select(
                             segment_placement.c.height_from,
                             segment_placement.c.height_to,
+                            segment_placement.c.range_from,
+                            segment_placement.c.range_to,
                             segment_placement.c.grpc_endpoint,
                         ).order_by(segment_placement.c.height_from)
                     )
                 ).all()
             )
-            heights = list((await db.scalars(select(block_index.c.height))).all())
-            pending_count = len((await db.scalars(select(pending_blocks.c.block_hash))).all())
-        endpoints = list(dict.fromkeys([*pool, *(row.grpc_endpoint for row in segments)]))
-        by_endpoint: dict[str, dict] = {
-            ep: {"endpoint": ep, "segments": [], "blocks": 0, "pending": pending_count}
-            for ep in endpoints
-        }
-        intervals: list[tuple[int, int, str]] = []
-        for row in segments:
-            by_endpoint[row.grpc_endpoint]["segments"].append(
-                f"{row.height_from}–{row.height_to - 1}"
+            canonical = {
+                row.height: row.block_hash
+                for row in await db.execute(
+                    select(canonical_blocks.c.height, canonical_blocks.c.block_hash)
+                )
+            }
+            indexed = list(
+                (
+                    await db.execute(
+                        select(
+                            block_index.c.height,
+                            block_index.c.block_hash,
+                            block_index.c.prev_hash,
+                        ).order_by(block_index.c.height.desc(), block_index.c.block_hash)
+                    )
+                ).all()
             )
-            intervals.append((row.height_from, row.height_to, row.grpc_endpoint))
-        starts = [item[0] for item in intervals]
-        for height in heights:
-            idx = bisect_right(starts, height) - 1
-            if idx >= 0 and height < intervals[idx][1]:
-                by_endpoint[intervals[idx][2]]["blocks"] += 1
-        return list(by_endpoint.values())
+            pending_rows = list(
+                (await db.execute(select(pending_blocks.c.block_hash, pending_blocks.c.payload)))
+                .all()
+            )
+        summary_rows = await self.shard_summary()
+        starts, intervals = self._placement_lookup(segments)
+        blocks_by_endpoint: dict[str, list[tuple[Row, str | None]]] = {
+            row["endpoint"]: [] for row in summary_rows
+        }
+        for row in indexed:
+            ep, seg = self._locate(row.height, starts, intervals)
+            if (
+                ep is not None
+                and ep in blocks_by_endpoint
+                and len(blocks_by_endpoint[ep]) < block_limit
+            ):
+                blocks_by_endpoint[ep].append((row, seg))
+
+        semaphore = asyncio.Semaphore(16)
+
+        async def inspect_block(endpoint: str, row: Row, seg: str | None) -> tuple[bool, dict]:
+            is_main = canonical.get(row.height) == row.block_hash
+            info = {
+                "height": row.height,
+                "hash": row.block_hash.hex(),
+                "prev_hash": row.prev_hash.hex() if row.prev_hash else None,
+                "main": is_main,
+                "segment": seg,
+                "size": None,
+                "tx_count": None,
+                "timestamp": None,
+                "nonce": None,
+                "readable": False,
+            }
+            async with semaphore:
+                try:
+                    payload = await self._fetch_from_shard(
+                        endpoint, row.height, row.block_hash, emit_activity=False
+                    )
+                    block = Block.from_bytes(payload)
+                    info["size"] = len(payload)
+                    info["tx_count"] = len(block.transactions)
+                    info["timestamp"] = block.header.timestamp
+                    info["nonce"] = block.header.nonce
+                    info["readable"] = True
+                    return True, info
+                except (grpc.aio.AioRpcError, ValueError, LookupError):
+                    return False, info
+
+        enriched_shards = []
+        for entry in summary_rows:
+            ep = entry["endpoint"]
+            candidates = blocks_by_endpoint.get(ep, [])
+            inspected = await asyncio.gather(
+                *(inspect_block(ep, row, seg) for row, seg in candidates)
+            )
+            recent = [item for _, item in inspected]
+            online = True if not inspected else any(ok for ok, _ in inspected)
+            total_bytes = sum(item["size"] for item in recent if item["size"] is not None)
+            enriched_shards.append(
+                {
+                    **entry,
+                    "online": online,
+                    "sample_bytes": total_bytes,
+                    "recent_blocks": recent,
+                }
+            )
+
+        pending_list = []
+        for block_hash, payload in pending_rows:
+            height = None
+            try:
+                height = json.loads(payload).get("header", {}).get("height")
+            except (ValueError, TypeError):
+                pass
+            pending_list.append(
+                {
+                    "hash": block_hash.hex(),
+                    "height": height if isinstance(height, int) else None,
+                    "size": len(payload),
+                }
+            )
+        return {
+            "policy": (
+                {
+                    "range_size": policy_row.range_size,
+                    "segment_size": policy_row.segment_size,
+                    "pool": pool,
+                }
+                if policy_row is not None
+                else None
+            ),
+            "segments": [
+                {
+                    "height_from": row.height_from,
+                    "height_to": row.height_to,
+                    "range_from": row.range_from,
+                    "range_to": row.range_to,
+                    "endpoint": row.grpc_endpoint,
+                }
+                for row in segments
+            ],
+            "pending": pending_list,
+            "shards": enriched_shards,
+        }

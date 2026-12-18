@@ -125,6 +125,19 @@ class TelemetryTest(unittest.IsolatedAsyncioTestCase):
             async def shard_summary(self):
                 return [{"endpoint": "shard:5401", "segments": ["0–1023"], "blocks": 3, "pending": 0}]
 
+            async def chain_blocks(self, limit=48):
+                return [
+                    {
+                        "height": 2,
+                        "hash": "aa" * 32,
+                        "prev_hash": "00" * 32,
+                        "main": True,
+                        "shard": "shard:5401",
+                        "segment": "0–1023",
+                        "tx_count": 1,
+                    }
+                ]
+
         class Mining:
             on_mining_activity = None
 
@@ -154,5 +167,7 @@ class TelemetryTest(unittest.IsolatedAsyncioTestCase):
         second = snapshots[1]
         self.assertEqual([e["kind"] for e in second["activity"]], ["PutBlock", "SubmitBlock"])
         self.assertEqual(second["shards"][0]["writes"], 1)
+        self.assertEqual(len(second["blocks"]), 1)
+        self.assertEqual(second["blocks"][0]["height"], 2)
         self.assertTrue(second["miner"]["active"])
         self.assertEqual(second["miner"]["submitted"], 1)

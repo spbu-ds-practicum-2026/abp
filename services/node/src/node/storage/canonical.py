@@ -3,7 +3,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from core.block import Block, GenesisBlock
-from core.blockchain import Blockchain, ChainState, Outpoint
+from core.blockchain import Blockchain, ChainState, ChainUpdate, Outpoint
 from core.signatures import verify_ed25519
 from core.transaction import Transaction, TxOutput, UTXOSet
 from sqlalchemy import (
@@ -203,7 +203,14 @@ class CanonicalState:
         added.reverse()
         return current, detached, added
 
-    async def _block(self, reference: _BlockRef) -> Block:
+    async def _block(
+        self, reference: _BlockRef, known_blocks: dict[bytes, Block] | None = None
+    ) -> Block:
+        if known_blocks is not None and reference.block_hash in known_blocks:
+            block = known_blocks[reference.block_hash]
+            if block.block_hash != reference.block_hash:
+                raise ValueError("Хеш прочитанного блока расходится с индексом")
+            return block
         payload = await self._read_block(reference.block_hash)
         if payload is None:
             raise LookupError(f"Тело блока {reference.block_hash.hex()} отсутствует")
@@ -212,13 +219,76 @@ class CanonicalState:
             raise ValueError("Хеш прочитанного блока расходится с индексом")
         return block
 
+    async def commit_batch(
+        self,
+        expected_tip: bytes,
+        before: dict[Outpoint, TxOutput],
+        after: UTXOSet,
+        blocks: list[tuple[Block, tuple[SpentOutputs, ...]]],
+    ) -> bool:
+        """Atomically publish a prevalidated contiguous chain extension in one transaction."""
+        if not blocks:
+            return False
+        staged = [
+            (
+                _BlockRef(
+                    block.header.height,
+                    block.block_hash,
+                    bytes.fromhex(block.header.prev_hash),
+                ),
+                block,
+                spent,
+            )
+            for block, spent in blocks
+        ]
+        final_height = staged[-1][0].height
+        confirmed = {
+            tx.tx_id
+            for _, block, _ in staged
+            for tx in block.transactions
+            if not tx.is_coinbase
+        }
+        async with self._engine.begin() as db:
+            await db.exec_driver_sql("BEGIN IMMEDIATE")
+            if await _tip_hash(db) != expected_tip:
+                return False
+            await self._write_chain(db, staged, final_height)
+            await self._write_utxos(db, before, after.outputs)
+            await Mempool(db).reconcile(after, confirmed, [])
+            return True
+
     async def consider_tip(
         self,
         block_hash: bytes,
         *,
         initial_utxos: UTXOSet | None = None,
+        known_blocks: dict[bytes, Block] | None = None,
+        prevalidated: tuple[bytes, dict[Outpoint, TxOutput], ChainUpdate] | None = None,
     ) -> bool:
         """Publish a longer stored branch after validating it against its common ancestor."""
+        if (
+            prevalidated is not None
+            and initial_utxos is None
+            and not prevalidated[2].detached
+            and len(prevalidated[2].attached) == 1
+            and prevalidated[2].tip.block_hash == block_hash
+        ):
+            expected_tip, before, update = prevalidated
+            candidate_block = update.tip
+            candidate_ref = _BlockRef(candidate_block.header.height, block_hash, expected_tip)
+            spent = ({}, *update.undo_by_hash[block_hash.hex()])
+            staged = [(candidate_ref, candidate_block, spent)]
+            async with self._engine.begin() as db:
+                await db.exec_driver_sql("BEGIN IMMEDIATE")
+                if await _tip_hash(db) == expected_tip:
+                    await self._write_chain(db, staged, candidate_ref.height)
+                    await self._write_utxos(db, before, update.utxos.outputs)
+                    await Mempool(db).reconcile(
+                        update.utxos,
+                        {tx.tx_id for tx in candidate_block.transactions if not tx.is_coinbase},
+                        [],
+                    )
+                    return True
         while True:
             async with self._engine.begin() as db:
                 await db.exec_driver_sql("BEGIN")
@@ -253,7 +323,7 @@ class CanonicalState:
             )
             orphaned_blocks: list[tuple[Transaction, ...]] = []
             for ref in detached:
-                block = await self._block(ref)
+                block = await self._block(ref, known_blocks)
                 orphaned_blocks.append(block.transactions[1:])
                 for position, transaction in reversed(tuple(enumerate(block.transactions))):
                     tx_id = transaction.tx_id
@@ -261,11 +331,11 @@ class CanonicalState:
                         working.spend(tx_id, index)
                     working.outputs.update(undo[ref.height, position])
 
-            parent = None if tip is None else await self._block(ancestor)
+            parent = None if tip is None else await self._block(ancestor, known_blocks)
             blockchain = Blockchain(verify_ed25519)
             staged: list[tuple[_BlockRef, Block, tuple[SpentOutputs, ...]]] = []
             for ref in added:
-                block = await self._block(ref)
+                block = await self._block(ref, known_blocks)
                 if parent is None:
                     if block.header.prev_hash != "0" * 64 or block.transactions:
                         raise ValueError("Неверный genesis-блок")

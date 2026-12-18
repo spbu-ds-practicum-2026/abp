@@ -57,6 +57,9 @@ class Link:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self.reader, self.writer = reader, writer
         self.remote_interval: float | None = None
+        self.remote_height: int | None = None
+        self.remote_tip: str | None = None
+        self.supports_batch_blocks = False
         self.initialized = False
 
     async def request(self, message: Message) -> Message:
@@ -78,6 +81,10 @@ class Session(Link):
         outgoing: bool,
         remote_interval: float | None,
         peer: PeerAddress,
+        *,
+        remote_height: int | None = None,
+        remote_tip: str | None = None,
+        supports_batch_blocks: bool = False,
     ):
         super().__init__(reader, writer)
         self.service = service
@@ -86,15 +93,19 @@ class Session(Link):
         self._pull_pending = False
         self._last_inventory = asyncio.get_running_loop().time()
         self.outgoing = outgoing
-        self.remote_height: int | None = None
-        self.remote_tip: str | None = None
+        self.remote_height = remote_height
+        self.remote_tip = remote_tip
+        self.supports_batch_blocks = supports_batch_blocks
         self._response: asyncio.Future[Message] | None = None
-        self._inbox: asyncio.Queue[Message] = asyncio.Queue(64)
-        self._outbox: asyncio.Queue[Block | Transaction | Message] = asyncio.Queue(64)
+        self._inbox: asyncio.Queue[Message] = asyncio.Queue(256)
+        self._outbox: asyncio.Queue[Block | Transaction | Message] = asyncio.Queue(256)
+        self._write_lock = asyncio.Lock()
         self._known: dict[str, None] = {}
         self._pong = asyncio.Event()
         self._sequence = 0
         self._sync_pending = False
+        self._pending_sync_height: int | None = None
+        self._last_synced_tip: str | None = None
 
     def observe(self, outbound: bool, kind: object, ref: str | None = None) -> None:
         # No peer-controlled payloads, signatures or arbitrary labels in telemetry.
@@ -111,6 +122,7 @@ class Session(Link):
             "peers",
             "hashes",
             "block",
+            "blocks",
             "get_blocks",
             "transaction",
             "inventory",
@@ -121,7 +133,8 @@ class Session(Link):
         self.service.emit_activity(self.peer, outbound, str(kind), ref)
 
     async def _send(self, message: Message, ref: str | None = None) -> None:
-        await send(self.writer, message)
+        async with self._write_lock:
+            await send(self.writer, message)
         self.observe(True, message.get("type"), ref)
 
     @staticmethod
@@ -136,9 +149,14 @@ class Session(Link):
     def broadcast(self, item: Block | Transaction) -> None:
         if self._key(item) in self._known:
             return
+        if (
+            isinstance(item, Block)
+            and self.remote_height is not None
+            and item.header.height < self.remote_height
+        ):
+            return
         if self._outbox.full():
-            # Never block a local commit on a slow peer. Reconnect and reconcile.
-            self.writer.close()
+            # Never block a local commit or drop a healthy link during catch-up bursts.
             return
         self.seen(item)
         self._outbox.put_nowait(item)
@@ -211,11 +229,13 @@ class Session(Link):
             await asyncio.wait_for(self._pong.wait(), IO_TIMEOUT)
 
     def _schedule_sync(self, height: int) -> None:
-        if not self._sync_pending:
-            if self._inbox.full():
-                raise ProtocolError("Peer backlog exceeded")
-            self._sync_pending = True
-            self._inbox.put_nowait({"type": "sync", "height": height})
+        if self._sync_pending:
+            self._pending_sync_height = max(self._pending_sync_height or 0, height)
+            return
+        if self._inbox.full():
+            raise ProtocolError("Peer backlog exceeded")
+        self._sync_pending = True
+        self._inbox.put_nowait({"type": "sync", "height": height})
 
     async def _read(self) -> None:
         while True:
@@ -245,7 +265,12 @@ class Session(Link):
                     raise ProtocolError("Invalid heartbeat tip")
                 self.remote_height, self.remote_tip = height, tip
                 await self._send({"type": "heartbeat_ack", "seq": seq})
-                self._schedule_sync(height)
+                if (
+                    not self.initialized
+                    or self.remote_interval is None
+                    or tip != self._last_synced_tip
+                ):
+                    self._schedule_sync(height)
             elif kind == "heartbeat_ack":
                 if type(msg.get("seq")) is int and msg["seq"] == self._sequence:
                     self._pong.set()
@@ -271,7 +296,20 @@ class Session(Link):
         while True:
             msg = await self._inbox.get()
             if msg["type"] == "sync":
-                await self.service.synchronize(self, msg["height"])
+                target = max(msg["height"], self.remote_height or 0)
+                while True:
+                    self._pending_sync_height = None
+                    synced_tip = self.remote_tip
+                    await self.service.synchronize(self, target)
+                    _, local_height, local_tip = await self.service.store.canonical_summary()
+                    if synced_tip is not None and (
+                        local_tip.hex() == synced_tip or local_height >= target
+                    ):
+                        self._last_synced_tip = synced_tip
+                    next_target = self._pending_sync_height
+                    if next_target is None or next_target <= target:
+                        break
+                    target = next_target
                 self._sync_pending = False
             elif msg["type"] == "pull":
                 await self.service._sync_transactions(self)

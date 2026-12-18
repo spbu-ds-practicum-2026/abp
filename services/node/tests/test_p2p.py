@@ -555,3 +555,87 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await b.get_tip_header()).height, 0)
         self.assertFalse(await b.has_block(second.block_hash))
         self.assertFalse(await b.has_block(wrong.block_hash))
+
+    async def test_batch_block_sync_fetches_many_blocks_in_batches(self):
+        a, pa = await self.node("batch_src")
+        b, pb = await self.node("batch_dst")
+        miner = Miner()
+        tip = await a.get_tip_block()
+        for _ in range(70):
+            tip = miner.build_next_block(tip, (), "aa" * 32)
+            self.assertTrue(await a.submit_mined_block(tip))
+
+        requests = []
+        original = pa._respond
+
+        async def trace(request):
+            requests.append(request["type"])
+            return await original(request)
+
+        with patch.object(pa, "_respond", side_effect=trace):
+            await self.connect_stream(pa, pb)
+            self.assertEqual((await b.get_tip_header()).block_hash, tip.block_hash)
+            self.assertEqual((await b.get_tip_header()).height, 70)
+        self.assertGreaterEqual(requests.count("blocks"), 2)
+        self.assertEqual(requests.count("block"), 0)
+
+    async def test_legacy_peer_without_batch_blocks_falls_back_to_single_block(self):
+        a, pa = await self.node("legacy_src")
+        b, pb = await self.node("legacy_dst")
+        miner = Miner()
+        tip = await a.get_tip_block()
+        for _ in range(3):
+            tip = miner.build_next_block(tip, (), "aa" * 32)
+            self.assertTrue(await a.submit_mined_block(tip))
+
+        async def strip_batch(writer, msg):
+            await send(writer, {k: v for k, v in msg.items() if k != "batch_blocks"})
+
+        requests = []
+        original = pa._respond
+
+        async def trace(request):
+            requests.append(request["type"])
+            return await original(request)
+
+        with (
+            patch("node.p2p.service.send", side_effect=strip_batch),
+            patch.object(pa, "_respond", side_effect=trace),
+        ):
+            await self.connect_stream(pa, pb)
+            self.assertEqual((await b.get_tip_header()).height, 3)
+        self.assertEqual(requests.count("block"), 3)
+        self.assertEqual(requests.count("blocks"), 0)
+
+    async def test_chain_blocks_and_shard_details_expose_forks_and_metadata(self):
+        a, _ = await self.node("fork_inspect")
+        miner = Miner()
+        genesis = await a.get_tip_block()
+        b1 = miner.build_next_block(genesis, (), "aa" * 32)
+        b2 = miner.build_next_block(b1, (), "aa" * 32)
+        fork1 = miner.build_next_block(genesis, (), "bb" * 32)
+        self.assertTrue(await a.submit_mined_block(b1))
+        self.assertTrue(await a.submit_mined_block(b2))
+        self.assertFalse(await a.accept_peer_block(fork1))
+
+        blocks = await a.chain_blocks(limit=10)
+        by_hash = {item["hash"]: item for item in blocks}
+        self.assertIn(b2.block_hash.hex(), by_hash)
+        self.assertIn(fork1.block_hash.hex(), by_hash)
+        self.assertTrue(by_hash[b2.block_hash.hex()]["main"])
+        self.assertFalse(by_hash[fork1.block_hash.hex()]["main"])
+        self.assertEqual(by_hash[fork1.block_hash.hex()]["prev_hash"], genesis.block_hash.hex())
+
+        details = await a.shard_details(block_limit=10)
+        self.assertEqual(details["policy"]["range_size"], 4)
+        self.assertEqual(details["policy"]["segment_size"], 2)
+        self.assertEqual(len(details["shards"]), 1)
+        shard = details["shards"][0]
+        self.assertTrue(shard["online"])
+        self.assertEqual(shard["blocks"], 4)
+        self.assertEqual(shard["canonical_blocks"], 3)
+        self.assertEqual(shard["fork_blocks"], 1)
+        self.assertEqual(shard["min_height"], 0)
+        self.assertEqual(shard["max_height"], 2)
+        self.assertGreater(shard["sample_bytes"], 0)
+        self.assertTrue(any(not item["main"] for item in shard["recent_blocks"]))
