@@ -41,10 +41,13 @@ class TelemetryTest(unittest.IsolatedAsyncioTestCase):
     def test_discovery_is_not_a_session(self):
         old = snapshot("A")
         self.assertEqual(old.sessions, [])
-        current = Snapshot(**{**old.model_dump(), "sessions": ["localhost:6103"]})
+        self.assertEqual(old.name, "")
+        current = Snapshot(**{**old.model_dump(), "name": "Node A", "sessions": ["localhost:6103"]})
         registry = Registry()
         registry.update(current)
-        self.assertEqual(registry.list_nodes()[0]["sessions"], ["localhost:6103"])
+        entry = registry.list_nodes()[0]
+        self.assertEqual(entry["name"], "Node A")
+        self.assertEqual(entry["sessions"], ["localhost:6103"])
 
     def test_reject_bad_data(self):
         with self.assertRaises(ValidationError):

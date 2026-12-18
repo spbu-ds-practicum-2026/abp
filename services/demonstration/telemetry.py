@@ -57,6 +57,7 @@ class MinerInfo(BaseModel, extra="forbid", strict=True):
 
 class Snapshot(BaseModel, extra="forbid", strict=True):
     id: Annotated[str, Field(min_length=1, max_length=320, pattern=r"\S")]
+    name: Annotated[str, Field(max_length=320)] = ""
     address: Annotated[str, Field(max_length=320)]
     genesis: Digest
     height: Annotated[int, Field(ge=0, le=2**63 - 1)]

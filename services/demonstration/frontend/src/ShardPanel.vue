@@ -104,14 +104,15 @@ const owners = computed(() => {
     });
   }
 
-  const aliases = new Map((props.liveNodes || []).map(n => [n.identity, n.address]));
+  const aliases = new Map((props.liveNodes || []).filter(n => n.identity).map(n => [n.identity, n.address]));
   for (const report of props.reports || []) {
     if (!report.online || !report.shards?.length) continue;
-    const resolved = aliases.get(report.address) || report.address || `id:${report.id}`;
+    const resolved = aliases.get(report.id) || (report.address && aliases.get(report.address)) || report.address || `id:${report.id}`;
     if (localIds.has(resolved)) continue;
+    const label = report.name || report.id;
     const shards = report.shards.map((s, idx) => ({
       key: `${resolved}:${s.endpoint}`,
-      label: report.shards.length > 1 ? `Шард ${report.id} #${idx + 1}` : `Шард ${report.id}`,
+      label: report.shards.length > 1 ? `Шард ${label} #${idx + 1}` : `Шард ${label}`,
       endpoint: s.endpoint,
       online: true,
       blocks: s.blocks ?? 0,
@@ -134,7 +135,7 @@ const owners = computed(() => {
     }));
     list.push({
       id: resolved,
-      name: `${report.id} (телеметрия)`,
+      name: `${label} (телеметрия)`,
       localIndex: null,
       policy: shards[0]?.range_size
         ? { range_size: shards[0].range_size, segment_size: shards[0].segment_size, pool: shards.map(s => s.endpoint) }

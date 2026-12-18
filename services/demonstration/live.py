@@ -5,7 +5,6 @@ import json
 import logging
 import math
 import os
-import secrets
 import socket
 import time
 from collections import deque
@@ -124,7 +123,6 @@ class LiveNetwork:
         self.shard_stats = {}
         self.tip_history = {}
         self.offset: int | None = None
-        self._network_suffix: str | None = None
         self.error = None
         self.registry = None
 
@@ -150,7 +148,14 @@ class LiveNetwork:
             self.listeners.discard(queue)
 
     def aliases(self):
-        return {str(p.advertised_peer): self.address(i) for i, (_, p) in self.nodes.items()}
+        mapping = {}
+        for i, (_, p) in self.nodes.items():
+            local_address = self.address(i)
+            if getattr(p, "node_id", None):
+                mapping[p.node_id] = local_address
+            if getattr(p, "advertised_peer", None):
+                mapping[str(p.advertised_peer)] = local_address
+        return mapping
 
     def address(self, i):
         return f"{HOST}:{6100 + self.offset + i}"
@@ -202,15 +207,28 @@ class LiveNetwork:
         if not self.listeners:
             return
         aliases = self.aliases()
+        for _, reported in registry.nodes.values():
+            key = aliases.get(reported.id) or (
+                aliases.get(reported.address) if reported.address else None
+            )
+            if key is None:
+                key = reported.address or f"id:{reported.id}"
+            aliases[reported.id] = key
+            if reported.address:
+                aliases[reported.address] = key
 
-        def resolve(address):
-            return aliases.get(address, address)
+        def resolve(key):
+            return aliases.get(key, key)
 
-        sender = resolve(node.address) if node.address else "id:" + node.id
+        sender = (
+            aliases[node.id]
+            if node.id in aliases
+            else (resolve(node.address) if node.address else "id:" + node.id)
+        )
         online = {
-            resolve(n.address)
+            resolve(n.id)
             for seen, n in registry.nodes.values()
-            if n.address and time.monotonic() - seen < 15 and n.activity is not None
+            if time.monotonic() - seen < 15 and n.activity is not None
         }
         for event in node.activity or []:
             if event.peer.startswith("shard:"):
@@ -241,20 +259,15 @@ class LiveNetwork:
         self.root.mkdir(parents=True, exist_ok=True)
         if self.offset is None:
             self.offset = port_offset(self.root)
-        if self._network_suffix is None:
-            identity = self.root / "network-id"
-            if not identity.exists():
-                identity.write_text(secrets.token_hex(10))
-            self._network_suffix = identity.read_text().strip()
         mempool_interval = float(os.getenv("P2P_MEMPOOL_INTERVAL", "30"))
         if not math.isfinite(mempool_interval) or mempool_interval <= 0:
             raise ValueError("P2P_MEMPOOL_INTERVAL must be finite and positive")
-        return self._network_suffix, mempool_interval
+        return mempool_interval
 
     async def _start_one(self, i: int):
         if i in self.nodes:
             return
-        suffix, mempool_interval = self._ensure_env()
+        mempool_interval = self._ensure_env()
         async with AsyncExitStack() as stack:
             seeds = list(self.seeds)
             if i == 2:
@@ -264,9 +277,9 @@ class LiveNetwork:
             config = NodeConfig(
                 database_path=str(self.root / f"node{i}.db"),
                 local_shard_port=5400 + self.offset + i,
+                node_name=f"Node {i}",
                 p2p_host=HOST,
                 p2p_port=6100 + self.offset + i,
-                p2p_advertise=f"demo-{suffix}-{i}.invalid",
                 p2p_seeds=",".join(seeds),
                 p2p_mempool_interval=mempool_interval,
                 genesis_difficulty_bits=int(os.getenv("DEMO_GENESIS_DIFFICULTY_BITS", "20")),
@@ -318,7 +331,10 @@ class LiveNetwork:
             await stack.aclose()
         if self.registry is not None and entry is not None:
             _, peer = entry
-            self.registry.nodes.pop(str(peer.advertised_peer), None)
+            if getattr(peer, "node_id", None):
+                self.registry.nodes.pop(peer.node_id, None)
+            if getattr(peer, "advertised_peer", None):
+                self.registry.nodes.pop(str(peer.advertised_peer), None)
         self.storages.pop(i, None)
         self.clients.pop(i, None)
         self.miner_seen.pop(i, None)
@@ -440,13 +456,18 @@ class LiveNetwork:
                 sessions_by_index[i] = len(peer.sessions)
                 connections = [
                     {
-                        "address": aliases.get(str(addr), str(addr)),
+                        "address": aliases.get(
+                            peer_id,
+                            str(s.peer_address) if s.peer_address is not None else peer_id,
+                        ),
+                        "peer_id": peer_id,
+                        "name": s.peer_name or None,
                         "outgoing": s.outgoing,
                         "height": s.remote_height,
                         "tip": s.remote_tip,
                         "synced": s.initialized,
                     }
-                    for addr, s in peer.sessions.items()
+                    for peer_id, s in peer.sessions.items()
                 ]
                 storage = self.storages.get(i)
                 shard_rows = await storage.shard_summary() if storage is not None else []
@@ -481,7 +502,7 @@ class LiveNetwork:
                         "shards": shard_rows,
                         "blocks": chain_blocks,
                         "fork_count": sum(1 for item in chain_blocks if not item["main"]),
-                        "identity": str(peer.advertised_peer),
+                        "identity": peer.node_id,
                         "height": height,
                         "genesis": genesis.hex(),
                         "tip": tip.hex(),

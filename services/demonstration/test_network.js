@@ -23,6 +23,18 @@ test("show active telemetry peers even without local nodes", async () => {
   assert.equal(graph.items[0].name, "Remote");
   assert.equal(graph.links.length, 0);
   assert.equal(liveGraph({nodes: []}, [{...reports[0], online: false}]).items.length, 0);
+
+  const named = liveGraph(
+    {nodes: [{id: "Node 1", address: "127.0.0.1:6101", identity: "aaa", connections: [{address: "seed:6001", peer_id: "bbb", name: "Moscow Seed"}]}]},
+    [
+      {id: "bbb", name: "Moscow Seed", address: "seed:6001", online: true, sessions: ["aaa", "ccc"]},
+      {id: "ccc", name: "Laptop", address: "", online: true, sessions: ["bbb"]},
+    ],
+  );
+  const byId = new Map(named.items.filter(i => i.type === "node").map(i => [i.id, i]));
+  assert.equal(byId.get("seed:6001").name, "Moscow Seed");
+  assert.equal(byId.get("id:ccc").name, "Laptop");
+  assert.equal(named.links.filter(l => l.type === "p2p").length, 2);
 });
 
 test("include local storage and miners with active/idle state and remote telemetry components", async () => {

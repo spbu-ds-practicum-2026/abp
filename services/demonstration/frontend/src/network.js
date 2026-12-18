@@ -1,28 +1,34 @@
 // A discovery address alone is not evidence that a peer is online.
 export function topology(local, reports) {
   const nodes = new Map(), edges = new Map();
-  const aliases = new Map(local.map(n => [n.identity, n.address]));
-  const resolve = a => aliases.get(a) || a;
-  for (const n of local) nodes.set(n.address, n);
-  for (const n of reports) {
+  const aliases = new Map();
+  for (const n of local) {
+    nodes.set(n.address, n);
+    if (n.identity) aliases.set(n.identity, n.address);
+  }
+  for (const n of reports || []) {
     if (!n.online) continue;
-    const id = resolve(n.address) || "id:" + n.id;
+    const id = aliases.get(n.id) || (n.address && aliases.get(n.address)) || n.address || "id:" + n.id;
+    aliases.set(n.id, id);
+    if (n.address) aliases.set(n.address, id);
     if (!nodes.has(id)) nodes.set(id, n);
   }
+  const resolve = key => aliases.get(key) || key;
   function connect(a, c) {
-    const b = resolve(c.address);
+    const b = (c.peer_id && aliases.get(c.peer_id)) || resolve(c.address) || (c.peer_id ? "id:" + c.peer_id : null);
     if (!b || a === b) return;
     if (!nodes.has(b) || (c.tip && !nodes.get(b).tip))
-      nodes.set(b, { ...c, id: b });
+      nodes.set(b, { ...c, id: c.name || c.address || b });
     const pair = [a, b].sort();
     edges.set(JSON.stringify(pair), pair);
   }
   for (const n of local)
     for (const c of n.connections) connect(n.address, c);
-  for (const n of reports) {
+  for (const n of reports || []) {
     if (!n.online) continue;
-    for (const address of n.sessions || [])
-      connect(resolve(n.address) || "id:" + n.id, { address });
+    const from = aliases.get(n.id) || (n.address && aliases.get(n.address)) || n.address || "id:" + n.id;
+    for (const peer of n.sessions || [])
+      connect(from, { address: peer });
   }
   return { nodes, edges: [...edges.values()] };
 }
@@ -58,7 +64,7 @@ function formatMinerNote(miner) {
 export function liveGraph(live, reports, wallet) {
   const { nodes, edges } = topology(live.nodes, reports);
   const items = [...nodes].map(([id, n]) => ({
-    id, name: n.id, type: "node",
+    id, name: n.name || n.id, type: "node",
     note: n.height == null ? "P2P-пир" : "Блок #" + n.height + (n.mempool ? " · пул " + n.mempool : ""),
     data: n,
   }));
@@ -119,19 +125,20 @@ export function liveGraph(live, reports, wallet) {
       links.push({ src: minerId, dst: node.address, type: "miner", idle });
     }
   }
-  const aliases = new Map(live.nodes.map(n => [n.identity, n.address]));
+  const aliases = new Map(live.nodes.filter(n => n.identity).map(n => [n.identity, n.address]));
   for (const report of reports || []) {
     if (!report.online) continue;
-    const nodeId = aliases.get(report.address) || report.address || "id:" + report.id;
+    const nodeId = aliases.get(report.id) || (report.address && aliases.get(report.address)) || report.address || "id:" + report.id;
+    const label = report.name || report.id;
     if (localIds.has(nodeId) || !nodes.has(nodeId)) continue;
     for (const [idx, s] of (report.shards || []).entries()) {
       const shardId = "shard:" + nodeId + ":" + s.endpoint;
       items.push({
         id: shardId, owner: nodeId, type: "shard",
-        name: "Шард " + report.id + (report.shards.length > 1 ? " #" + (idx + 1) : ""),
+        name: "Шард " + label + (report.shards.length > 1 ? " #" + (idx + 1) : ""),
         note: formatShardNote(s),
         meta: s.last_op ? (s.last_op === "PutBlock" ? "WRITE" : "READ") + (s.last_height != null ? " #" + s.last_height : "") : "",
-        data: { ...s, node: report.id },
+        data: { ...s, node: label },
       });
       links.push({ src: nodeId, dst: shardId, type: "shard" });
     }
@@ -139,11 +146,11 @@ export function liveGraph(live, reports, wallet) {
       const minerId = "miner:" + nodeId;
       const idle = !report.miner.active;
       items.push({
-        id: minerId, owner: nodeId, type: "miner", name: "Майнер " + report.id,
+        id: minerId, owner: nodeId, type: "miner", name: "Майнер " + label,
         note: formatMinerNote(report.miner),
         idle,
         meta: report.miner.active ? "PoW" : "IDLE",
-        data: { ...report.miner, node: report.id },
+        data: { ...report.miner, node: label },
       });
       links.push({ src: minerId, dst: nodeId, type: "miner", idle });
     }

@@ -291,11 +291,11 @@ const chainSources = computed(() => {
   }
   for (const report of reports.value || []) {
     if (!report.online) continue;
-    const id = aliases.get(report.address) || report.address || `id:${report.id}`;
+    const id = aliases.get(report.id) || (report.address && aliases.get(report.address)) || report.address || `id:${report.id}`;
     if (localIds.has(id)) continue;
     sources.push({
       id,
-      name: report.id,
+      name: report.name || report.id,
       tip: report.tip,
       height: report.height,
       localIndex: null,
@@ -353,7 +353,13 @@ function selectMode(next) {
   mode.value = next;
 }
 function trace(raw, lab) {
-  const resolve = new Map(live.value.nodes.map(n => [n.identity, n.address]));
+  const resolve = new Map(live.value.nodes.filter(n => n.identity).map(n => [n.identity, n.address]));
+  for (const report of reports.value || []) {
+    if (!report.online) continue;
+    const key = resolve.get(report.id) || (report.address && resolve.get(report.address)) || report.address || `id:${report.id}`;
+    resolve.set(report.id, key);
+    if (report.address) resolve.set(report.address, key);
+  }
   const src = lab ? raw.src : resolve.get(raw.src) || raw.src;
   const dst = lab ? raw.dst : resolve.get(raw.dst) || raw.dst;
   const op = lab ? raw.op : raw.kind;
