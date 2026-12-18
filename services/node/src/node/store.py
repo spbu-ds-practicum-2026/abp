@@ -355,10 +355,7 @@ class NodeStore:
             prevalidated=prevalidated,
         )
 
-    async def get_tip_header(self) -> BlockHeader:
-        return (await self.get_tip_block()).header
-
-    async def get_tip_block(self) -> Block:
+    async def get_tip_hash(self) -> bytes:
         async with self._blocks.engine.connect() as db:
             tip = await db.scalar(
                 select(canonical_blocks.c.block_hash).join(
@@ -368,6 +365,13 @@ class NodeStore:
             )
         if tip is None:
             raise RuntimeError("Вершина цепочки не инициализирована")
+        return tip
+
+    async def get_tip_header(self) -> BlockHeader:
+        return (await self.get_tip_block()).header
+
+    async def get_tip_block(self) -> Block:
+        tip = await self.get_tip_hash()
         payload = await self._blocks.read_block(tip)
         if payload is None:
             raise RuntimeError("Тело зафиксированной вершины отсутствует")
@@ -375,14 +379,14 @@ class NodeStore:
 
     async def wait_for_tip(self, known_hash: bytes, timeout: float = 30) -> bytes:
         async with self._tip_condition:
-            current = (await self.get_tip_header()).block_hash
+            current = await self.get_tip_hash()
             if current != known_hash:
                 return current
             try:
                 await asyncio.wait_for(self._tip_condition.wait(), timeout)
             except TimeoutError:
                 pass
-            return (await self.get_tip_header()).block_hash
+            return await self.get_tip_hash()
 
     async def get_balance(self, address: bytes) -> tuple[int, int]:
         if len(address) != 32:

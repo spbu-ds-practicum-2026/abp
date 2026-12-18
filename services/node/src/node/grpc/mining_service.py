@@ -59,7 +59,7 @@ class MiningService(MiningServiceBase):
                 raise GRPCError(Status.UNAVAILABLE, "Узел завершает запись блока")
             parent = await self._store.get_tip_block()
             transactions = await self._store.mining_transactions()
-            if (await self._store.get_tip_header()).block_hash != parent.block_hash:
+            if await self._store.get_tip_hash() != parent.block_hash:
                 continue
             try:
                 payload = await asyncio.to_thread(
@@ -67,7 +67,7 @@ class MiningService(MiningServiceBase):
                 )
             except ValueError as error:
                 raise GRPCError(Status.RESOURCE_EXHAUSTED, str(error)) from error
-            if (await self._store.get_tip_header()).block_hash == parent.block_hash:
+            if await self._store.get_tip_hash() == parent.block_hash:
                 if self.on_mining_activity:
                     self.on_mining_activity(
                         message.miner_address,
