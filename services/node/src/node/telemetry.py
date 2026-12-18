@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import time
+from collections import deque
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import structlog
@@ -31,10 +33,38 @@ def post_snapshot(url: str, token: str, snapshot: dict) -> None:
         pass
 
 
-async def report_nodes(config: NodeConfig, store: NodeStore, p2p: P2PService | None) -> None:
+async def report_nodes(
+    config: NodeConfig, store: NodeStore, p2p: P2PService | None, *, sink=None
+) -> None:
     address = str(config.advertised_peer) if config.advertised_peer else ""
     node_id = config.telemetry_id.strip() or address or f"{config.http_host}:{config.http_port}"
+    activity = deque(maxlen=64)
+    ready = asyncio.Event()
+
+    def observe(peer, outbound, kind, ref):
+        activity.append(
+            {
+                "peer": peer,
+                "outbound": outbound,
+                "kind": kind,
+                "ref": ref,
+                "at": int(time.time() * 1000),
+            }
+        )
+        ready.set()
+
+    if p2p:
+        p2p.on_activity = observe
+    try:
+        await _report(config, store, p2p, address, node_id, activity, ready, sink)
+    finally:
+        if p2p:
+            p2p.on_activity = None
+
+
+async def _report(config, store, p2p, address, node_id, activity, ready, sink):
     failed = False
+    batch = None
     while True:
         try:
             genesis, height, tip = await store.canonical_summary()
@@ -43,18 +73,29 @@ async def report_nodes(config: NodeConfig, store: NodeStore, p2p: P2PService | N
                 # Include connected NAT clients without publishing them for discovery.
                 peers = sorted(map(str, p2p.sessions))
                 peers.extend(sorted(map(str, p2p.peers.difference(p2p.sessions))))
+            pending = await store.pending_count()
+            if batch is None:
+                batch = list(activity)
+                activity.clear()
+                ready.clear()
             snapshot = {
+                "activity": batch,
                 "id": node_id,
                 "address": address,
                 "genesis": genesis.hex(),
                 "height": height,
                 "tip": tip.hex(),
-                "mempool": await store.pending_count(),
+                "mempool": pending,
                 "peers": peers[:MAX_PEERS],
+                "sessions": sorted(map(str, p2p.sessions))[:MAX_PEERS] if p2p else [],
             }
-            await asyncio.to_thread(
-                post_snapshot, config.telemetry_url, config.telemetry_token, snapshot
-            )
+            if sink is None:
+                await asyncio.to_thread(
+                    post_snapshot, config.telemetry_url, config.telemetry_token, snapshot
+                )
+            else:
+                await sink(snapshot)
+            batch = None
             if failed:
                 log.info("Telemetry restored")
             failed = False
@@ -62,4 +103,12 @@ async def report_nodes(config: NodeConfig, store: NodeStore, p2p: P2PService | N
             if not failed:
                 log.warning("Telemetry unavailable", error=str(exc))
             failed = True
-        await asyncio.sleep(3)
+        if failed:
+            await asyncio.sleep(3)
+        else:
+            try:
+                await asyncio.wait_for(ready.wait(), 3)
+                # Batch bursts without blocking P2P workers or issuing one HTTP request per frame.
+                await asyncio.sleep(0.15)
+            except TimeoutError:
+                pass
