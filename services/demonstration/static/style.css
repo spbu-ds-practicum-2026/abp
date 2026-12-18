@@ -875,3 +875,28 @@ body.focus .canvas {
   position: relative;
   z-index: 1;
 }
+
+#network[hidden] { display: none; }
+#network .heading { flex-wrap: wrap; }
+#managePeers { margin-left: auto; }
+#networkStage {
+  flex: 1;
+  max-height: 70vh;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 360px;
+  display: grid;
+  align-items: center;
+  overflow: auto;
+  text-align: center;
+  color: var(--muted);
+}
+#networkStage svg { width: 100%; max-height: 68vh; }
+.networkNote { padding: 18px 22px; color: var(--muted); background: white; }
+#network aside, #detail code { overflow-wrap: anywhere; line-height: 1.55; }
+#network aside p { margin: 6px 0; }
+#checks b { float: right; }
+.pass { color: var(--green); }
+.warn { color: #b03e19; }
+#preview, #confirmSend { background: var(--blue); color: white; }
+#confirmSend { margin-top: 14px; }
+nav { overflow-x: auto; white-space: nowrap; }

@@ -48,7 +48,7 @@ let frame = { state: {}, speed: 1 },
   historyLog = [],
   selected = "1",
   group = "e",
-  view = "map",
+  view = "network",
   inspect = null,
   remoteHeight;
 const busy = () => frame.status === "running";
@@ -118,6 +118,7 @@ document.querySelectorAll("[data-group]").forEach(
 );
 function show(v) {
   view = v;
+  $("network").hidden = v !== "network";
   $("nodes").hidden = v !== "nodes";
   $("map").hidden = v !== "map";
   $("audit").hidden = v !== "audit";
@@ -558,11 +559,7 @@ function renderPeers(live, reports) {
     ]),
   ].filter((a) => !local.includes(a));
   const active = targets.filter((a) => connected.has(a));
-  const total = new Set([
-    ...local,
-    ...active,
-    ...online.map((n) => n.address || n.id),
-  ]).size;
+  const total = drawNetwork(nodes, online);
   $("nodesTab").textContent = "Ноды P2P · " + total;
   toggle.dataset.action = live.running ? "stop" : "start";
   toggle.textContent = live.running
@@ -681,6 +678,7 @@ function renderPeers(live, reports) {
 async function refreshNodes() {
   const version = ++liveRequest;
   clearTimeout(liveTimer);
+  refreshChecks();
   try {
     const [live, reports] = await Promise.all(
       ["/api/live", "/api/nodes"].map(async (path) => {
@@ -695,6 +693,10 @@ async function refreshNodes() {
   } catch {
     if (version !== liveRequest) return;
     $("nodesTab").textContent = "Ноды P2P";
+    $("tipCheck").textContent = "";
+    $("networkCount").className = "badge";
+    $("networkCount").textContent = "Нет связи";
+    $("networkStage").textContent = "Не удалось обновить граф. Повторяем запрос…";
     $("liveStatus").classList.remove("live");
     $("liveStatus").textContent = "Нет связи с сервером";
     $("liveHint").textContent = "Повторяем подключение…";

@@ -10,6 +10,9 @@ services:
       DEMO_PASSWORD: ${DEMO_PASSWORD:?Set a dashboard password}
       TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:?Set a separate telemetry token}
       DEMO_LIVE_AUTO: "${DEMO_LIVE_AUTO:-1}"
+      DEMO_WALLET_KEY: "${DEMO_WALLET_KEY:-}"
+      DEMO_TEST_RECIPIENT: "${DEMO_TEST_RECIPIENT:-}"
+      DEMO_TEST_AMOUNT: "${DEMO_TEST_AMOUNT:-1}"
       DEMO_LIVE_DATA: /data
       DEMO_P2P_SEEDS: "${DEMO_P2P_SEEDS-node.pmwallet.m-xim.ru:6001}"
       DEMO_GENESIS_DIFFICULTY_BITS: "${DEMO_GENESIS_DIFFICULTY_BITS:-20}"

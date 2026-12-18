@@ -1,12 +1,15 @@
 """Manage two real peers independently of the isolated test-plan network."""
 
 import asyncio
+import json
 import logging
 import math
 import os
 import secrets
 import socket
+import time
 from contextlib import AsyncExitStack
+from functools import partial
 from pathlib import Path
 
 from dishka import make_async_container
@@ -52,10 +55,87 @@ class LiveNetwork:
                 if item.strip()
             }
         )
+        self.listeners = set()
         self.lock = asyncio.Lock()
         self.nodes = {}
         self.stack = None
         self.error = None
+
+    def publish(self, event):
+        for queue in self.listeners:
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(event)
+
+    async def stream(self):
+        queue = asyncio.Queue(maxsize=256)
+        self.listeners.add(queue)
+        try:
+            yield "retry: 1500\n\n"
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), 12)
+                except TimeoutError:
+                    yield ": heartbeat\n\n"
+                    continue
+                yield "data: " + json.dumps(event) + "\n\n"
+        finally:
+            self.listeners.discard(queue)
+
+    def aliases(self):
+        return {
+            str(p.advertised_peer): f"{HOST}:{6100 + self.offset + i}"
+            for i, (_, p) in self.nodes.items()
+        }
+
+    def observe(self, i, address, outbound, kind, ref):
+        if not self.listeners:
+            return
+        local = f"{HOST}:{6100 + self.offset + i}"
+        aliases = self.aliases()
+        remote = aliases.get(address, address)
+        # Each local-to-local frame is visible twice. Keep the sending side.
+        if not outbound and remote in aliases.values():
+            return
+        src, dst = (local, remote) if outbound else (remote, local)
+        self.publish(
+            {
+                "src": src,
+                "dst": dst,
+                "kind": kind,
+                "ref": ref,
+                "at": int(time.time() * 1000),
+                "observed": local,
+            }
+        )
+
+    def report(self, node, registry):
+        if not self.listeners:
+            return
+        local = self.aliases()
+        addresses = set(local) | set(local.values())
+        sender = node.address or "id:" + node.id
+        if sender in addresses:
+            return
+        online = {
+            n.address
+            for seen, n in registry.nodes.values()
+            if time.monotonic() - seen < 15 and n.activity is not None
+        }
+        for event in node.activity or []:
+            if event.peer in addresses or (not event.outbound and event.peer in online):
+                continue
+            src, dst = (sender, event.peer) if event.outbound else (event.peer, sender)
+            self.publish(
+                {
+                    "src": src,
+                    "dst": dst,
+                    "kind": event.kind,
+                    "ref": event.ref,
+                    "at": event.at,
+                    "observed": sender,
+                }
+            )
 
     async def start(self):
         async with self.lock:
@@ -107,7 +187,11 @@ class LiveNetwork:
                             await stack.enter_async_context(server)
                         nodes[i] = (store, await container.get(P2PService))
                     self.nodes = nodes
+                    for i, (store, peer) in nodes.items():
+                        peer.on_activity = partial(self.observe, i)
+                        stack.callback(store.subscribe(lambda _: self.publish({"refresh": True})))
                     self.stack = stack.pop_all()
+                    self.publish({"refresh": True})
                 except Exception:
                     log.exception("Failed to start local peers")
                     self.error = "Не удалось запустить узлы. Проверьте порты, каталог данных и параметры genesis."
@@ -117,16 +201,14 @@ class LiveNetwork:
             if self.stack:
                 await self.stack.aclose()
             self.nodes.clear()
+            self.publish({"refresh": True})
             self.stack = None
             self.error = None
 
     async def snapshot(self):
         async with self.lock:
             nodes = []
-            aliases = {
-                str(p.advertised_peer): f"{HOST}:{6100 + self.offset + i}"
-                for i, (_, p) in self.nodes.items()
-            }
+            aliases = self.aliases()
             for i, (store, peer) in self.nodes.items():
                 genesis, height, tip = await store.canonical_summary()
                 connections = [

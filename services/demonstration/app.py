@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .access import OperatorAccess, public_domain
+from .checks import LiveChecks, checks_router
 from .live import LiveNetwork
 from .network import rpc
 from .scenarios import Scenarios
@@ -167,10 +168,11 @@ async def lifespan(app):
     app.state.registry = Registry()
     temp = tempfile.TemporaryDirectory(prefix="pm-live-")
     live = app.state.live = LiveNetwork(Path(os.getenv("DEMO_LIVE_DATA") or temp.name))
+    app.state.checks = LiveChecks(live)
     console = app.state.console = Console()
     try:
         await console.reset()
-        if os.getenv("DEMO_LIVE_AUTO") == "1":
+        if os.getenv("DEMO_LIVE_AUTO", "1") == "1":
             await live.start()
         async with grpc.aio.secure_channel(REMOTE, grpc.ssl_channel_credentials()) as channel:
             app.state.client = rpc.NodeServiceStub(channel)
@@ -185,6 +187,7 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(router)
+app.include_router(checks_router)
 domain = public_domain()
 hosts = ["127.0.0.1", "localhost"]
 if domain:
@@ -198,6 +201,15 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+@app.get("/api/activity")
+async def activity():
+    return StreamingResponse(
+        app.state.live.stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/api/live")

@@ -38,6 +38,14 @@ class TelemetryTest(unittest.IsolatedAsyncioTestCase):
             clock.monotonic.return_value = 615
             self.assertEqual(registry.list_nodes(), [])
 
+    def test_discovery_is_not_a_session(self):
+        old = snapshot("A")
+        self.assertEqual(old.sessions, [])
+        current = Snapshot(**{**old.model_dump(), "sessions": ["localhost:6103"]})
+        registry = Registry()
+        registry.update(current)
+        self.assertEqual(registry.list_nodes()[0]["sessions"], ["localhost:6103"])
+
     def test_reject_bad_data(self):
         with self.assertRaises(ValidationError):
             snapshot("A", -1)

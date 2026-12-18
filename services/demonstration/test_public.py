@@ -65,6 +65,7 @@ class PublicDashboard(unittest.TestCase):
         password, token = secrets.token_hex(24), secrets.token_hex(24)
         env = os.environ | {
             "DEMO_DOMAIN": "demo.example.org",
+            "DEMO_LIVE_AUTO": "0",
             "DEMO_PASSWORD": password,
             "TELEMETRY_TOKEN": token,
         }
@@ -120,6 +121,9 @@ class PublicDashboard(unittest.TestCase):
             ("/api/nodes", "GET"),
             ("/api/events", "GET"),
             ("/api/live", "GET"),
+            ("/api/checks", "GET"),
+            ("/api/checks/preview", "POST"),
+            ("/api/checks/send/abc", "POST"),
             ("/api/live/start", "POST"),
             ("/api/live/stop", "POST"),
             ("/api/control/1", "POST"),

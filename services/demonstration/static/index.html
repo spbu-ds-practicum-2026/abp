@@ -18,8 +18,9 @@
         >PM Wallet
       </div>
       <nav>
-        <button class="active" data-view="map">Граф сети</button
-        ><button data-view="audit">Сверка данных</button>
+        <button class="active" data-view="network">Граф сети</button>
+        <button data-view="map">Стенд</button
+        ><button data-view="audit">Данные стенда</button>
         <button data-view="nodes" id="nodesTab">Ноды P2P</button>
       </nav>
       <button id="remote">
@@ -27,11 +28,33 @@
       </button>
     </header>
     <main>
-      <section id="map">
+      <section id="network" class="workspace">
+        <article class="canvas">
+          <div class="heading">
+            <h1>Сеть P2P</h1>
+            <span class="badge" id="networkCount">Подключение…</span>
+            <button id="managePeers">Управление нодами</button>
+          </div>
+          <div id="networkStage"></div>
+          <p class="networkNote">Линии показывают активные P2P-сессии. Нажмите на ноду, чтобы посмотреть её данные.</p>
+        </article>
+        <aside>
+          <h2>Проверки сети</h2>
+          <p id="tipCheck"></p>
+          <strong>Локальные ноды</strong>
+          <div id="checks">Ожидаем данные нод…</div>
+          <button id="recheck">Проверить сейчас</button>
+          <h2>Тестовый перевод</h2>
+          <div id="walletInfo"></div>
+          <button id="preview" disabled>Подготовить перевод</button>
+          <div id="txInfo" aria-live="polite"></div>
+        </aside>
+      </section>
+      <section id="map" hidden>
         <div class="workspace">
           <article class="canvas">
             <div class="heading">
-              <h1>Топология сети</h1>
+              <h1>Изолированный стенд</h1>
               <span id="connection" class="badge">Подключение…</span>
               <div class="tools">
                 <button id="minus" title="Уменьшить">−</button
@@ -139,6 +162,7 @@
     </dialog>
     <div id="toast" hidden></div>
     <script src="graph.js"></script>
+    <script src="network.js"></script>
     <script src="app.js"></script>
   </body>
 </html>
