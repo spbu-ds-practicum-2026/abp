@@ -42,8 +42,10 @@ const directionAngle = computed(() => {
 const started = new WeakSet();
 function start(animation) {
   if (!animation?.beginElement || started.has(animation)) return;
-  animation.beginElement();
   started.add(animation);
+  requestAnimationFrame(() => {
+    if (animation.isConnected) animation.beginElement();
+  });
 }
 </script>
 
@@ -59,7 +61,7 @@ function start(animation) {
     </g>
     <template v-if="data.motion && data.packets.length">
       <g v-for="packet in data.packets" :key="packet.id" class="traffic-packet"
-        :data-packet="packet.visual.mark" :fill="packet.visual.color">
+        :data-packet="packet.visual.mark" :fill="packet.visual.color" opacity="0">
         <animateMotion :ref="start" begin="indefinite" :path="path" :dur="packet.travel + 'ms'" calcMode="linear"
           :keyPoints="packet.reverse ? '1;0' : '0;1'" keyTimes="0;1" rotate="auto" fill="freeze" />
         <animate :ref="start" begin="indefinite" attributeName="opacity" values="0;1;1;0" keyTimes="0;.1;.88;1"
