@@ -37,7 +37,7 @@ services:
       TELEMETRY_ID: ${TELEMETRY_ID:-}
       TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:-}
       P2P_PORT: *p2p-port
-      P2P_ADVERTISE: ${P2P_ADVERTISE-node}
+      P2P_ADVERTISE: ${P2P_ADVERTISE:-node.pmwallet.m-xim.ru}
       P2P_SEEDS: ${P2P_SEEDS:-}
       P2P_INTERVAL: ${P2P_INTERVAL:-5}
       P2P_MEMPOOL_INTERVAL: ${P2P_MEMPOOL_INTERVAL:-30}
@@ -49,7 +49,7 @@ services:
       - "127.0.0.1:5051:5051"
       - target: *p2p-port
         published: *p2p-port
-        host_ip: ${P2P_PUBLISH_BIND:-127.0.0.1}
+        host_ip: ${P2P_PUBLISH_BIND:-0.0.0.0}
         protocol: tcp
     volumes:
       - node-state:/data
