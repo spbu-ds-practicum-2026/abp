@@ -28,11 +28,11 @@ services:
         condition: service_healthy
     environment:
       PMWALLET_CONFIG_FILE: /etc/pmwallet/node.toml
+      NODE_NAME: ${NODE_NAME:-}
       TELEMETRY_URL: ${TELEMETRY_URL:-}
-      TELEMETRY_ID: ${TELEMETRY_ID:-}
       TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:-}
       P2P_PORT: *p2p-port
-      P2P_ADVERTISE: ${P2P_ADVERTISE:-node.pmwallet.m-xim.ru}
+      P2P_ADVERTISE: ${P2P_ADVERTISE:-}
       P2P_SEEDS: ${P2P_SEEDS:-}
       P2P_INTERVAL: ${P2P_INTERVAL:-5}
       P2P_MEMPOOL_INTERVAL: ${P2P_MEMPOOL_INTERVAL:-30}

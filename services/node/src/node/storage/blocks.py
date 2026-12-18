@@ -39,7 +39,7 @@ from node.storage.canonical import (
     canonical_transactions,
 )
 from node.storage.db import Base, sqlite_engine
-from node.storage.peers import known_peers
+from node.storage.peers import known_peers, node_identity
 
 SHARD_RPC_CONFIG = json.dumps(
     {
@@ -248,6 +248,7 @@ class BlockStorage:
                     shard_pool,
                     allocation_policy,
                     block_index,
+                    node_identity,
                     known_peers,
                     pending_blocks,
                     *CANONICAL_TABLES,

@@ -15,6 +15,7 @@ from miner.grpc.generated.pmwallet.mining.v1 import (
 )
 
 log = logging.getLogger("miner")
+WATCHER_DRAIN_TIMEOUT = 0.5
 
 
 class MinerRunner:
@@ -59,10 +60,12 @@ class MinerRunner:
                 log.info(
                     "Block mined: height=%s hash=%s", block.header.height, block.block_hash.hex()
                 )
+            await asyncio.wait((watcher,), timeout=WATCHER_DRAIN_TIMEOUT)
             return result.canonical
         finally:
             stop.set()
-            watcher.cancel()
+            if not watcher.done():
+                watcher.cancel()
             await asyncio.gather(work, watcher, return_exceptions=True)
 
     async def run(self) -> None:

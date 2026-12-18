@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import re
+import secrets
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -32,7 +33,7 @@ from node.storage.canonical import (
     utxos,
 )
 from node.storage.mempool import Mempool, mempool, rejected_transactions
-from node.storage.peers import known_peers
+from node.storage.peers import known_peers, node_identity
 
 log = structlog.get_logger("node.store")
 MAX_UINT64 = (1 << 64) - 1
@@ -82,6 +83,7 @@ class NodeStore:
         self._retry_task: asyncio.Task[None] | None = None
         self._listeners: set[Callable[[Block | Transaction], None]] = set()
         self._tip_cache: Block | None = None
+        self.node_id: str | None = None
 
     def subscribe(self, listener: Callable[[Block | Transaction], None]) -> Callable[[], None]:
         self._listeners.add(listener)
@@ -178,7 +180,26 @@ class NodeStore:
             await db.exec_driver_sql("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
 
+    async def get_node_id(self) -> str:
+        if self.node_id is not None:
+            return self.node_id
+        async with self._transaction(write=True) as db:
+            existing = await db.scalar(select(node_identity.c.node_id))
+            if existing is None:
+                generated = secrets.token_hex(8)
+                await db.execute(
+                    insert(node_identity)
+                    .values(singleton=1, node_id=generated)
+                    .on_conflict_do_nothing()
+                )
+                existing = await db.scalar(select(node_identity.c.node_id))
+        if existing is None:
+            raise RuntimeError("Не удалось инициализировать идентификатор ноды")
+        self.node_id = existing
+        return existing
+
     async def initialize(self, difficulty: int, genesis_file: str | None) -> None:
+        await self.get_node_id()
         async with self._blocks.engine.connect() as db:
             existing = await db.scalar(
                 select(canonical_blocks.c.block_hash).where(canonical_blocks.c.height == 0)
@@ -355,10 +376,7 @@ class NodeStore:
             prevalidated=prevalidated,
         )
 
-    async def get_tip_header(self) -> BlockHeader:
-        return (await self.get_tip_block()).header
-
-    async def get_tip_block(self) -> Block:
+    async def get_tip_hash(self) -> bytes:
         async with self._blocks.engine.connect() as db:
             tip = await db.scalar(
                 select(canonical_blocks.c.block_hash).join(
@@ -368,6 +386,13 @@ class NodeStore:
             )
         if tip is None:
             raise RuntimeError("Вершина цепочки не инициализирована")
+        return tip
+
+    async def get_tip_header(self) -> BlockHeader:
+        return (await self.get_tip_block()).header
+
+    async def get_tip_block(self) -> Block:
+        tip = await self.get_tip_hash()
         payload = await self._blocks.read_block(tip)
         if payload is None:
             raise RuntimeError("Тело зафиксированной вершины отсутствует")
@@ -375,14 +400,14 @@ class NodeStore:
 
     async def wait_for_tip(self, known_hash: bytes, timeout: float = 30) -> bytes:
         async with self._tip_condition:
-            current = (await self.get_tip_header()).block_hash
+            current = await self.get_tip_hash()
             if current != known_hash:
                 return current
             try:
                 await asyncio.wait_for(self._tip_condition.wait(), timeout)
             except TimeoutError:
                 pass
-            return (await self.get_tip_header()).block_hash
+            return await self.get_tip_hash()
 
     async def get_balance(self, address: bytes) -> tuple[int, int]:
         if len(address) != 32:
