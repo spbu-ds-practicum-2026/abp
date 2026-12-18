@@ -312,6 +312,8 @@ class LiveNetwork:
                         "genesis": genesis.hex(),
                         "tip": tip.hex(),
                         "mempool": await store.pending_count(),
+                        "chain_addresses": {address: str(balance) for address, balance in
+                                            (await store.get_chain_addresses()).items()},
                         "connections": connections,
                         "peers": sorted(map(str, peer.peers)),
                         "failures": {str(k): v for k, v in peer.failures.items()},

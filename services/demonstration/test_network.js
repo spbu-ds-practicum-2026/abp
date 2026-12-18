@@ -29,7 +29,7 @@ test("include local storage and only link a miner after observed activity", asyn
   const { liveGraph } = await models;
   const node = {id: "A", address: "a", connections: [], mining: "m", shard: "s"};
   const ready = liveGraph({nodes: [node]}, [], "wallet");
-  assert.deepEqual(ready.items.map(item => item.type), ["node", "client", "shard", "miner"]);
+  assert.deepEqual(ready.items.map(item => item.type), ["node", "client", "shard"]);
   assert.deepEqual(ready.links.map(link => link.type), ["shard", "client"]);
   const active = liveGraph({nodes: [{...node, miner_active: true}]}, []);
   assert.deepEqual(active.links.map(link => link.type), ["shard", "miner"]);
@@ -44,4 +44,16 @@ test("visual activity distinguishes payloads and leaves heartbeat traffic quiet"
   assert.equal(describeActivity("PutBlock", "info").tag, "WRITE");
   assert.equal(describeActivity("GetBlock", "info").tag, "READ");
   assert.equal(describeActivity("PutBlock", "warn").mark, "alert");
+});
+
+
+test("show canonical addresses per node without inventing a connected client", async () => {
+  const { liveGraph, scenarioGraph } = await models;
+  const node = {id: "A", address: "a", connections: [], chain_addresses: {abc: "12"}};
+  const graph = liveGraph({nodes: [node]}, []);
+  assert.equal(graph.items.some(item => item.id === "client:wallet"), false);
+  assert.deepEqual(graph.items.find(item => item.id === "wallet:abc").data.balances, {A: "12"});
+  assert.ok(graph.links.some(link => link.dst === "wallet:abc" && link.src === "a"));
+  const lab = scenarioGraph({nodes: {N1: {height: 0, blocks: [], online: [], balances: {}}}, links: [], addresses: {A: "abc", D: "def"}}, null, null);
+  assert.ok(lab.items.some(item => item.id === "wallet:D"));
 });

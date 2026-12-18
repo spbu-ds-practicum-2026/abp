@@ -192,6 +192,8 @@ class TestLive(unittest.IsolatedAsyncioTestCase):
         info = await checks.inspect()
         self.assertEqual({n["status"] for n in info["nodes"]}, {"CONFIRMED"})
         self.assertEqual((await store.get_balance(bytes.fromhex("cd" * 32)))[0], 1)
+        state = await live.snapshot()
+        self.assertTrue(all(node["chain_addresses"].get("cd" * 32) == "1" for node in state["nodes"]))
         async with asyncio.timeout(12):
             await scenarios.task
         outcome = scenarios.snapshot()

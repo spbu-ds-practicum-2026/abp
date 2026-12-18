@@ -136,7 +136,7 @@ h1 { margin: 0; font-size: clamp(25px, 2.45vw, 35px); line-height: 1.15; font-we
 .status-chip.online { color: #9de9bb; }
 .status-chip.waiting { color: #fbd18d; }
 .graph-stage {
-  height: clamp(350px, 39vw, 400px);
+  height: clamp(440px, 48vw, 600px);
   position: relative;
   background: #111718;
 }
@@ -159,15 +159,18 @@ h1 { margin: 0; font-size: clamp(25px, 2.45vw, 35px); line-height: 1.15; font-we
   display: flex;
   align-items: center;
   gap: 9px;
-  width: 144px;
-  height: 57px;
+  width: 200px;
+  min-height: 64px;
   border: 1px solid #3c4748;
   border-radius: 6px;
   padding: 8px 10px;
   color: #eef4f7;
   background: #1b2324;
   text-align: left;
+  cursor: grab;
+  touch-action: none;
 }
+.participant:active { cursor: grabbing; }
 .participant:hover { border-color: var(--actor-color); }
 .participant.in-run { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--actor-color), transparent 40%); }
 .participant.offline { border-color: #ff8c91; border-style: dashed; opacity: .66; }
@@ -183,9 +186,9 @@ h1 { margin: 0; font-size: clamp(25px, 2.45vw, 35px); line-height: 1.15; font-we
 }
 .participant-icon .icon { width: 16px; height: 16px; }
 .participant-label { min-width: 0; line-height: 1.3; }
-.participant-label strong, .participant-label small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.participant-label strong { font-size: 13px; }
-.participant-label small { color: #b6c8c9; font-size: 11px; }
+.participant-label strong, .participant-label small { display: block; overflow-wrap: anywhere; }
+.participant-label strong { font-size: 14px; }
+.participant-label small { color: #b6c8c9; font-size: 12px; }
 .participant-handle { visibility: hidden; }
 .participant-arrival {
   position: absolute;

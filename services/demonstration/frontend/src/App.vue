@@ -77,7 +77,7 @@ const stateLabels = {
   failed: "Ошибка сценария", stopped: "Остановлен", inconclusive: "Недостаточно наблюдений",
 };
 
-const roleIcons = { node: "server", client: "wallet", miner: "zap", shard: "database" };
+const roleIcons = { wallet: "wallet", node: "server", client: "wallet", miner: "zap", shard: "database" };
 const formatTime = new Intl.DateTimeFormat("ru", { timeStyle: "medium" });
 const pretty = data => JSON.stringify(data, null, 2);
 const short = (value, limit = 22) => value?.length > limit

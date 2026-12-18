@@ -30,6 +30,7 @@ const fit = () => fitView(fitOptions.value);
 
 const roles = {
   node: { label: "Нода", icon: "server", color: "#8bb3ff" },
+  wallet: { label: "Адрес", icon: "wallet", color: "#70d5b1" },
   client: { label: "Клиент", icon: "wallet", color: "#7cead4" },
   miner: { label: "Майнер", icon: "zap", color: "#ffb274" },
   shard: { label: "Шард", icon: "database", color: "#c5a5ff" },
@@ -44,7 +45,16 @@ const labels = {
   "controls.zoomOut.ariaLabel": "Отдалить",
   "controls.fitView.ariaLabel": "Вписать граф",
 };
-const positions = computed(() => graphPositions(props.model.items, compact.value));
+// Keep manual positions when live snapshots replace node data.
+const moved = shallowReactive(new Map());
+const positions = computed(() => {
+  const layout = graphPositions(props.model.items, compact.value);
+  for (const [id, position] of moved) if (layout.has(id)) layout.set(id, position);
+  return layout;
+});
+function rememberDrag({ node }) {
+  moved.set(node.id, { ...node.position });
+}
 const nodes = computed(() => props.model.items.map(item => ({
   id: item.id,
   type: "participant",
@@ -124,8 +134,10 @@ async function fullscreen() {
 
 const layoutKey = computed(() => JSON.stringify([compact.value, ...props.model.items.map(item => item.id)]));
 watch(layoutKey, async () => {
+  const current = new Set(props.model.items.map(item => item.id));
+  for (const id of moved.keys()) if (!current.has(id)) moved.delete(id);
   await nextTick();
-  if (nodes.value.length) await fit();
+  if (nodes.value.length && !moved.size) await fit();
 });
 
 const observer = new ResizeObserver(([entry]) => {
@@ -149,7 +161,7 @@ defineExpose({ pulse, clear, fit });
     <header class="card-heading graph-heading">
       <div class="card-title">
         <h2 id="graph-title">Граф сети</h2>
-        <p>{{ isLab ? 'Сеть PMWallet для тест-плана' : 'P2P-сессии и сервисы блокчейна' }}</p>
+        <p>{{ isLab ? 'Сеть PMWallet для тест-плана' : 'Перетаскивайте узлы, чтобы изменить расположение' }}</p>
       </div>
       <span class="status-chip" :class="connection === 'open' ? 'online' : 'waiting'">
         <i></i>{{ connection === 'open' ? 'Поток подключён' : connection === 'retry' ? 'Переподключение' : 'Подключение' }}
@@ -159,7 +171,8 @@ defineExpose({ pulse, clear, fit });
     <div class="graph-stage">
       <VueFlow :nodes="nodes" :edges="edges" force-color-mode="dark" :min-zoom=".025" :max-zoom="3"
         :fit-view="true" :fit-view-options="fitOptions" :node-origin="[.5, .5]"
-        :nodes-draggable="false" :nodes-connectable="false" :nodes-focusable="false"
+        :nodes-draggable="true" :node-drag-threshold="4" @node-drag="rememberDrag" @node-drag-stop="rememberDrag"
+        :nodes-connectable="false" :nodes-focusable="false"
         :edges-focusable="false" :elements-selectable="false"
         :aria-label-config="labels" :delete-key-code="null">
         <Background variant="dots" :gap="19" :size="1" color="#668b866b" bg-color="transparent" />
@@ -172,7 +185,7 @@ defineExpose({ pulse, clear, fit });
           <TrafficEdge v-bind="edge" />
         </template>
         <template #node-participant="{ data }">
-          <button type="button" class="participant nodrag nopan"
+          <button type="button" class="participant nopan"
             :class="{ offline: data.offline, 'in-run': runActors.has(data.id) }"
             :style="{ '--actor-color': roles[data.type].color }" @click.stop="emit('inspect', data)">
             <span class="participant-icon"><ui-icon :name="roles[data.type].icon" /></span>
