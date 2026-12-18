@@ -13,15 +13,10 @@ services:
     volumes:
       - shard-data:/data
     healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - >-
-          import grpc; from shard.config import load_config;
-          grpc.channel_ready_future(grpc.insecure_channel(f'127.0.0.1:{load_config().port}')).result(timeout=2)
-      interval: 5s
-      timeout: 3s
+      test: ["CMD", "python", "-B", "-m", "shard.healthcheck"]
+      interval: 10s
+      timeout: 15s
+      start_period: 30s
       retries: 5
 
   node:
