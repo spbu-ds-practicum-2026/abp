@@ -13,7 +13,7 @@ const forksOnly = ref(false);
 const viewport = ref(null);
 const stickToEnd = ref(true);
 
-const availableSources = computed(() => props.sources.filter(src => (src.blocks || []).length > 0));
+const availableSources = computed(() => props.sources.filter(src => src.tip || (src.blocks || []).length > 0));
 watch(availableSources, list => {
   if (selectedNode.value !== "all" && !list.some(item => item.id === selectedNode.value)) {
     selectedNode.value = "all";
@@ -51,7 +51,7 @@ watch(
     <header class="card-heading chain-heading">
       <div class="card-title">
         <h2 id="chain-tree-title"><ui-icon name="git-branch" /> Цепочки блокчейна и форки</h2>
-        <p>{{ isLab ? 'Все блоки стенда: основная ветвь и боковые форки по высотам' : 'Каноническая цепочка, боковые ветви и вершины подключённых нод' }}</p>
+        <p>{{ isLab ? 'Все блоки стенда: основная ветвь и боковые форки по высотам' : 'Цепочки по отчётам нод; если блоки не переданы, показана только вершина' }}</p>
       </div>
       <div class="toolbar chain-tools">
         <span class="chain-pill">Блоков: <strong>{{ tree.stats.total }}</strong></span>
@@ -114,6 +114,12 @@ watch(
     <div v-else class="journal-empty">
       <ui-icon name="git-branch" />
       <span>Нет данных о блоках цепочки — запустите локальные ноды или сценарий.</span>
+    </div>
+
+    <div v-if="availableSources.length" class="chain-sources" aria-label="Вершины нод">
+      <span v-for="src in availableSources" :key="src.id" class="tip-tag" :title="src.id + ': ' + (src.tip || 'вершина неизвестна')">
+        {{ src.name }}: {{ src.tip ? '#' + src.height : 'вершина неизвестна' }}
+      </span>
     </div>
 
     <footer class="chain-footer">

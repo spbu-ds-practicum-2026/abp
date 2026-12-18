@@ -457,6 +457,7 @@ button.graph-operation:hover { background: #22292a; }
   display: flex;
   gap: 4px;
 }
+.chain-sources { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 0; }
 .tip-tag {
   padding: 1px 6px;
   border-radius: 999px;

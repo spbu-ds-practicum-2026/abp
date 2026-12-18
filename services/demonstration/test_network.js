@@ -138,6 +138,30 @@ test("buildChainTree renders canonical spine, fork lanes, and competing tips", a
 });
 
 
+test("show tips from reports without blocks and merge later block details", async () => {
+  const { buildChainTree } = await models;
+  const parent = "a".repeat(64), tip = "b".repeat(64), other = "c".repeat(64);
+  const sources = [
+    { id: "old", name: "Old node", height: 2, tip, blocks: [] },
+    { id: "full", name: "Full node", height: 2, tip, blocks: [
+      { hash: parent, height: 1, main: true },
+      { hash: tip, height: 2, prev_hash: parent, main: true },
+    ] },
+    { id: "remote", name: "Remote", height: 3, tip: other },
+  ];
+  const tree = buildChainTree(sources);
+  assert.deepEqual(tree.nodes.find(node => node.hash === tip).tips, ["Old node", "Full node"]);
+  assert.deepEqual(tree.nodes.find(node => node.hash === other).tips, ["Remote"]);
+  assert.ok(tree.edges.some(edge => edge.from === parent && edge.to === tip));
+  assert.equal(tree.nodes.find(node => node.hash === tip).main, true);
+  assert.equal(buildChainTree(sources, "old").nodes[0].hash, tip);
+  const duplicateNames = buildChainTree([
+    { id: "one", name: "Node", height: 2, tip },
+    { id: "two", name: "Node", height: 2, tip },
+  ]);
+  assert.deepEqual(duplicateNames.nodes[0].tips, ["Node (one)", "Node (two)"]);
+});
+
 test("show canonical addresses per node without inventing a connected client", async () => {
   const { liveGraph, scenarioGraph } = await models;
   const node = {id: "A", address: "a", connections: [], chain_addresses: {abc: "12"}};

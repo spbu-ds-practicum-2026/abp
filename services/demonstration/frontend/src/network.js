@@ -311,14 +311,24 @@ export function buildChainTree(sources, selectedNode = "all", forksOnly = false)
     : sources.filter(src => src.id === selectedNode);
   const byHash = new Map();
   const tipsByHash = new Map();
+  const nameCounts = new Map();
+  for (const source of activeSources) {
+    nameCounts.set(source.name, (nameCounts.get(source.name) || 0) + 1);
+  }
 
   for (const source of activeSources) {
     if (source.tip) {
       const list = tipsByHash.get(source.tip) || [];
-      if (!list.includes(source.name)) list.push(source.name);
+      const label = nameCounts.get(source.name) > 1 ? `${source.name} (${source.id})` : source.name;
+      list.push(label);
       tipsByHash.set(source.tip, list);
     }
-    for (const raw of source.blocks || []) {
+    const blocks = [...(source.blocks || [])];
+    // Older reports may contain only a tip, or omit it from a bounded block list.
+    if (source.tip && !blocks.some(block => block.hash === source.tip)) {
+      blocks.push({ hash: source.tip, height: source.height, main: true });
+    }
+    for (const raw of blocks) {
       const hash = raw.hash;
       if (!hash) continue;
       const height = raw.height ?? raw.h ?? 0;
@@ -343,6 +353,7 @@ export function buildChainTree(sources, selectedNode = "all", forksOnly = false)
           nonce: raw.nonce ?? null,
         });
       } else {
+        if (!existing.prev && normalizedPrev) existing.prev = normalizedPrev;
         if (!existing.nodes.includes(source.name)) existing.nodes.push(source.name);
         if (isMain && !existing.mainOn.includes(source.name)) existing.mainOn.push(source.name);
         if (!isMain && !existing.forkOn.includes(source.name)) existing.forkOn.push(source.name);
@@ -369,7 +380,8 @@ export function buildChainTree(sources, selectedNode = "all", forksOnly = false)
       canonicalSet.add(cursor.hash);
       cursor = cursor.prev ? byHash.get(cursor.prev) : null;
     }
-    if (!canonicalSet.size) {
+    // A tip-only report cannot establish the ancestry of other blocks.
+    if (!canonicalSet.size || (primary?.height > 0 && !byHash.get(primary?.tip)?.prev)) {
       for (const item of byHash.values()) {
         if (item.mainOn.length > 0) canonicalSet.add(item.hash);
       }
