@@ -328,6 +328,47 @@ async def live_control(action: str, request: Request):
     return await live.snapshot()
 
 
+@app.post("/api/live/nodes/{index}/{action}")
+async def live_node_control(index: int, action: str, request: Request):
+    if request.headers.get("x-pm-demo") != "1":
+        raise HTTPException(403)
+    live = app.state.live
+    if index not in live.node_indices:
+        raise HTTPException(404, "Локальная нода не найдена")
+    if action == "start":
+        await live.start_node(index)
+    elif action == "stop":
+        await app.state.live_scenarios.stop()
+        await live.stop_node(index)
+    else:
+        raise HTTPException(404)
+    return await live.snapshot()
+
+
+@app.get("/api/live/nodes/{index}/shards")
+async def live_node_shards(index: int, limit: int = 32):
+    limit = max(1, min(limit, 128))
+    try:
+        data = await app.state.live.shard_details(index, block_limit=limit)
+    except KeyError as exc:
+        raise HTTPException(404, "Локальная нода не запущена") from exc
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/live/nodes/{index}/blocks/{block_hash}")
+async def live_node_block(index: int, block_hash: str):
+    key = block_hash.lower()
+    if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+        raise HTTPException(422, "Ожидается 64 шестнадцатеричных символа")
+    try:
+        data = await app.state.live.inspect_block(index, key)
+    except KeyError as exc:
+        raise HTTPException(404, "Локальная нода не запущена") from exc
+    if data is None:
+        raise HTTPException(404, "Блок не найден")
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
 PlanMode = Literal["guided", "automatic"]
 
 

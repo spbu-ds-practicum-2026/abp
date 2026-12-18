@@ -217,6 +217,34 @@ class TestLive(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reports[case]["status"], "inconclusive", reports[case])
         self.assertEqual(reports["1"]["data"]["blocks"], {1: 2, 2: 2})
         await converge(2)
+        # Verify chain blocks, shard inspection, and individual local node stop/start.
+        state = await live.snapshot()
+        self.assertEqual([n["running"] for n in state["local_nodes"]], [True, True])
+        self.assertGreaterEqual(len(state["nodes"][0]["blocks"]), 3)
+        details = await live.shard_details(1, block_limit=10)
+        self.assertEqual(details["node"], "Node 1")
+        self.assertTrue(details["shards"][0]["online"])
+        self.assertGreaterEqual(details["shards"][0]["canonical_blocks"], 3)
+        self.assertGreater(details["shards"][0]["sample_bytes"], 0)
+        inspected = await live.inspect_block(1, digest)
+        self.assertIsNotNone(inspected)
+        self.assertEqual(inspected["height"], 2)
+        self.assertTrue(inspected["main"])
+        self.assertEqual(inspected["transactions_count"], 2)
+
+        await live.stop_node(2)
+        partial = await live.snapshot()
+        self.assertTrue(partial["running"])
+        self.assertEqual([n["index"] for n in partial["nodes"]], [1])
+        self.assertEqual([n["running"] for n in partial["local_nodes"]], [True, False])
+        third = Miner().build_next_block(await store.get_tip_block(), (), checks.address)
+        await store.submit_mined_block(third)
+        async with asyncio.timeout(12):
+            while (await live.nodes[1][0].get_tip_header()).height < 3:
+                await asyncio.sleep(0.05)
+        await live.start_node(2)
+        await converge(3)
+
         await live.stop()
         self.assertFalse((await live.snapshot())["running"])
         async with asyncio.timeout(5):
@@ -224,4 +252,4 @@ class TestLive(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.05)
         await live.start()
         self.assertIsNone(live.error)
-        await converge(2)
+        await converge(3)

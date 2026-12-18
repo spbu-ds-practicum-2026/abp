@@ -114,6 +114,8 @@ class LiveNetwork:
         )
         self.listeners = set()
         self.lock = asyncio.Lock()
+        self.node_indices = (1, 2)
+        self.node_stacks: dict[int, AsyncExitStack] = {}
         self.nodes = {}
         self.storages = {}
         self.clients = {}
@@ -121,7 +123,8 @@ class LiveNetwork:
         self.miner_stats = {}
         self.shard_stats = {}
         self.tip_history = {}
-        self.stack = None
+        self.offset: int | None = None
+        self._network_suffix: str | None = None
         self.error = None
         self.registry = None
 
@@ -234,99 +237,139 @@ class LiveNetwork:
                 }
             )
 
+    def _ensure_env(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        if self.offset is None:
+            self.offset = port_offset(self.root)
+        if self._network_suffix is None:
+            identity = self.root / "network-id"
+            if not identity.exists():
+                identity.write_text(secrets.token_hex(10))
+            self._network_suffix = identity.read_text().strip()
+        mempool_interval = float(os.getenv("P2P_MEMPOOL_INTERVAL", "30"))
+        if not math.isfinite(mempool_interval) or mempool_interval <= 0:
+            raise ValueError("P2P_MEMPOOL_INTERVAL must be finite and positive")
+        return self._network_suffix, mempool_interval
+
+    async def _start_one(self, i: int):
+        if i in self.nodes:
+            return
+        suffix, mempool_interval = self._ensure_env()
+        async with AsyncExitStack() as stack:
+            seeds = list(self.seeds)
+            if i == 2:
+                seeds.append(f"{HOST}:{6101 + self.offset}")
+            elif 2 in self.nodes:
+                seeds.append(f"{HOST}:{6102 + self.offset}")
+            config = NodeConfig(
+                database_path=str(self.root / f"node{i}.db"),
+                local_shard_port=5400 + self.offset + i,
+                p2p_host=HOST,
+                p2p_port=6100 + self.offset + i,
+                p2p_advertise=f"demo-{suffix}-{i}.invalid",
+                p2p_seeds=",".join(seeds),
+                p2p_mempool_interval=mempool_interval,
+                genesis_difficulty_bits=int(os.getenv("DEMO_GENESIS_DIFFICULTY_BITS", "20")),
+                genesis_file=os.getenv("DEMO_GENESIS_FILE") or None,
+            )
+            container = await stack.enter_async_context(make_async_container(NodeProvider(config)))
+            store = await container.get(NodeStore)
+            tip = await store.get_tip_header()
+            if tip.difficulty_bits != config.genesis_difficulty_bits:
+                raise ValueError("Stored chain has a different difficulty")
+            tips = deque([(tip.height, tip.block_hash)], maxlen=32)
+            for service, port in (
+                (await container.get(NodeService), 5200 + self.offset + i),
+                (ObservedMining(store, self, i), 5300 + self.offset + i),
+            ):
+                server = NodeGrpcServer([service])
+                await server.start(HOST, port)
+                await stack.enter_async_context(server)
+            channel = await stack.enter_async_context(
+                grpc.aio.insecure_channel(f"{HOST}:{5200 + self.offset + i}")
+            )
+            client = rpc.NodeServiceStub(channel)
+            storage = await container.get(BlockStorage)
+            storage.on_shard_activity = partial(self.observe_shard, i)
+            peer = await container.get(P2PService)
+            self.nodes[i] = (store, peer)
+            self.storages[i] = storage
+            self.clients[i] = client
+            self.tip_history[i] = tips
+            stack.callback(store.subscribe(partial(self.observe_store, i)))
+            if self.registry is not None:
+
+                async def sink(snapshot):
+                    accept_snapshot(self.registry, self, Snapshot.model_validate(snapshot))
+
+                task = asyncio.create_task(report_nodes(config, store, peer, sink=sink))
+
+                async def stop_reporter(task=task):
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+                stack.push_async_callback(stop_reporter)
+            self.node_stacks[i] = stack.pop_all()
+
+    async def _stop_one(self, i: int):
+        stack = self.node_stacks.pop(i, None)
+        entry = self.nodes.pop(i, None)
+        if stack is not None:
+            await stack.aclose()
+        if self.registry is not None and entry is not None:
+            _, peer = entry
+            self.registry.nodes.pop(str(peer.advertised_peer), None)
+        self.storages.pop(i, None)
+        self.clients.pop(i, None)
+        self.miner_seen.pop(i, None)
+        self.miner_stats.pop(i, None)
+        self.shard_stats.pop(i, None)
+        self.tip_history.pop(i, None)
+
+    async def start_node(self, index: int):
+        if index not in self.node_indices:
+            raise KeyError(f"Unknown local node {index}")
+        async with self.lock:
+            self.error = None
+            try:
+                await self._start_one(index)
+                self.publish({"refresh": True})
+            except Exception:
+                log.exception("Failed to start local peer %s", index)
+                await self._stop_one(index)
+                self.error = f"Не удалось запустить Node {index}. Проверьте порты, каталог данных и параметры genesis."
+
+    async def stop_node(self, index: int):
+        if index not in self.node_indices:
+            raise KeyError(f"Unknown local node {index}")
+        async with self.lock:
+            await self._stop_one(index)
+            if not self.nodes:
+                self.error = None
+            self.publish({"refresh": True})
+
     async def start(self):
         async with self.lock:
-            if self.stack:
+            if len(self.nodes) == len(self.node_indices):
                 return
             self.error = None
-            async with AsyncExitStack() as stack:
-                try:
-                    self.root.mkdir(parents=True, exist_ok=True)
-                    self.offset = port_offset(self.root)
-                    identity = self.root / "network-id"
-                    if not identity.exists():
-                        identity.write_text(secrets.token_hex(10))
-                    suffix = identity.read_text().strip()
-                    mempool_interval = float(os.getenv("P2P_MEMPOOL_INTERVAL", "30"))
-                    if not math.isfinite(mempool_interval) or mempool_interval <= 0:
-                        raise ValueError("P2P_MEMPOOL_INTERVAL must be finite and positive")
-                    nodes, storages, clients, tips, configs = {}, {}, {}, {}, {}
-                    for i in (1, 2):
-                        seeds = list(self.seeds)
-                        if i == 2:
-                            seeds.append(f"{HOST}:{6101 + self.offset}")
-                        config = NodeConfig(
-                            database_path=str(self.root / f"node{i}.db"),
-                            local_shard_port=5400 + self.offset + i,
-                            p2p_host=HOST,
-                            p2p_port=6100 + self.offset + i,
-                            p2p_advertise=f"demo-{suffix}-{i}.invalid",
-                            p2p_seeds=",".join(seeds),
-                            p2p_mempool_interval=mempool_interval,
-                            genesis_difficulty_bits=int(
-                                os.getenv("DEMO_GENESIS_DIFFICULTY_BITS", "20")
-                            ),
-                            genesis_file=os.getenv("DEMO_GENESIS_FILE") or None,
-                        )
-                        configs[i] = config
-                        container = await stack.enter_async_context(
-                            make_async_container(NodeProvider(config))
-                        )
-                        store = await container.get(NodeStore)
-                        tip = await store.get_tip_header()
-                        if tip.difficulty_bits != config.genesis_difficulty_bits:
-                            raise ValueError("Stored chain has a different difficulty")
-                        tips[i] = deque([(tip.height, tip.block_hash)], maxlen=32)
-                        for service, port in (
-                            (await container.get(NodeService), 5200 + self.offset + i),
-                            (ObservedMining(store, self, i), 5300 + self.offset + i),
-                        ):
-                            server = NodeGrpcServer([service])
-                            await server.start(HOST, port)
-                            await stack.enter_async_context(server)
-                        channel = await stack.enter_async_context(
-                            grpc.aio.insecure_channel(f"{HOST}:{5200 + self.offset + i}")
-                        )
-                        clients[i] = rpc.NodeServiceStub(channel)
-                        storage = await container.get(BlockStorage)
-                        storage.on_shard_activity = partial(self.observe_shard, i)
-                        storages[i] = storage
-                        nodes[i] = (store, await container.get(P2PService))
-                    self.nodes = nodes
-                    self.storages = storages
-                    self.clients = clients
-                    self.tip_history = tips
-                    for i, (store, peer) in nodes.items():
-                        stack.callback(store.subscribe(partial(self.observe_store, i)))
-                        if self.registry is not None:
-
-                            async def sink(snapshot):
-                                accept_snapshot(
-                                    self.registry, self, Snapshot.model_validate(snapshot)
-                                )
-
-                            task = asyncio.create_task(
-                                report_nodes(configs[i], store, peer, sink=sink)
-                            )
-
-                            async def stop_reporter(task=task):
-                                task.cancel()
-                                await asyncio.gather(task, return_exceptions=True)
-
-                            stack.push_async_callback(stop_reporter)
-                    self.stack = stack.pop_all()
-                    self.publish({"refresh": True})
-                except Exception:
-                    log.exception("Failed to start local peers")
-                    self.error = "Не удалось запустить узлы. Проверьте порты, каталог данных и параметры genesis."
+            started = []
+            try:
+                for i in self.node_indices:
+                    if i not in self.nodes:
+                        await self._start_one(i)
+                        started.append(i)
+                self.publish({"refresh": True})
+            except Exception:
+                log.exception("Failed to start local peers")
+                for i in reversed(started):
+                    await self._stop_one(i)
+                self.error = "Не удалось запустить узлы. Проверьте порты, каталог данных и параметры genesis."
 
     async def stop(self):
         async with self.lock:
-            if self.stack:
-                await self.stack.aclose()
-            if self.registry is not None:
-                for _, peer in self.nodes.values():
-                    self.registry.nodes.pop(str(peer.advertised_peer), None)
+            for i in list(self.node_stacks):
+                await self._stop_one(i)
             self.nodes.clear()
             self.storages.clear()
             self.clients.clear()
@@ -335,15 +378,66 @@ class LiveNetwork:
             self.shard_stats.clear()
             self.tip_history.clear()
             self.publish({"refresh": True})
-            self.stack = None
             self.error = None
+
+    async def shard_details(self, index: int, *, block_limit: int = 32) -> dict:
+        async with self.lock:
+            storage = self.storages.get(index)
+            if storage is None:
+                raise KeyError(f"Local node {index} is not running")
+            details = await storage.shard_details(block_limit=block_limit)
+            node_shard_stats = self.shard_stats.get(index, {})
+            for row in details["shards"]:
+                stats = node_shard_stats.get(row["endpoint"], {})
+                row["writes"] = stats.get("writes", 0)
+                row["reads"] = stats.get("reads", 0)
+                row["last_op"] = stats.get("last_op")
+                row["last_height"] = stats.get("last_height")
+                row["last_at"] = stats.get("last_at")
+            return {
+                "node": f"Node {index}",
+                "index": index,
+                "address": self.address(index),
+                **details,
+            }
+
+    async def inspect_block(self, index: int, block_hash_hex: str) -> dict | None:
+        async with self.lock:
+            entry = self.nodes.get(index)
+            storage = self.storages.get(index)
+            if entry is None or storage is None:
+                raise KeyError(f"Local node {index} is not running")
+            store, _ = entry
+            digest = bytes.fromhex(block_hash_hex)
+            payload = await storage.read_block(digest, emit_activity=False)
+            if payload is None:
+                return None
+            block = Block.from_bytes(payload)
+            canonical = await store.canonical_hashes_at([block.header.height])
+            is_main = canonical.get(block.header.height) == digest
+            return {
+                "node": f"Node {index}",
+                "index": index,
+                "hash": block.block_hash.hex(),
+                "height": block.header.height,
+                "prev_hash": block.header.prev_hash,
+                "main": is_main,
+                "size": len(payload),
+                "transactions_count": len(block.transactions),
+                "block": json.loads(payload),
+            }
 
     async def snapshot(self):
         async with self.lock:
             nodes = []
             aliases = self.aliases()
-            for i, (store, peer) in self.nodes.items():
+            heights_by_index = {}
+            sessions_by_index = {}
+            for i in sorted(self.nodes):
+                store, peer = self.nodes[i]
                 genesis, height, tip = await store.canonical_summary()
+                heights_by_index[i] = height
+                sessions_by_index[i] = len(peer.sessions)
                 connections = [
                     {
                         "address": aliases.get(str(addr), str(addr)),
@@ -356,6 +450,7 @@ class LiveNetwork:
                 ]
                 storage = self.storages.get(i)
                 shard_rows = await storage.shard_summary() if storage is not None else []
+                chain_blocks = await storage.chain_blocks(limit=64) if storage is not None else []
                 node_shard_stats = self.shard_stats.get(i, {})
                 for row in shard_rows:
                     stats = node_shard_stats.get(row["endpoint"], {})
@@ -384,21 +479,44 @@ class LiveNetwork:
                         "miner": miner_info,
                         "shard": f"{HOST}:{5400 + self.offset + i}",
                         "shards": shard_rows,
+                        "blocks": chain_blocks,
+                        "fork_count": sum(1 for item in chain_blocks if not item["main"]),
                         "identity": str(peer.advertised_peer),
                         "height": height,
                         "genesis": genesis.hex(),
                         "tip": tip.hex(),
                         "mempool": await store.pending_count(),
-                        "chain_addresses": {address: str(balance) for address, balance in
-                                            (await store.get_chain_addresses()).items()},
+                        "chain_addresses": {
+                            address: str(balance)
+                            for address, balance in (await store.get_chain_addresses()).items()
+                        },
                         "connections": connections,
                         "peers": sorted(map(str, peer.peers)),
                         "failures": {str(k): v for k, v in peer.failures.items()},
                     }
                 )
+            local_nodes = [
+                {
+                    "index": i,
+                    "id": f"Node {i}",
+                    "running": i in self.nodes,
+                    "address": self.address(i) if self.offset is not None else None,
+                    "grpc": f"{HOST}:{5200 + self.offset + i}" if self.offset is not None else None,
+                    "mining": (
+                        f"{HOST}:{5300 + self.offset + i}" if self.offset is not None else None
+                    ),
+                    "shard": (
+                        f"{HOST}:{5400 + self.offset + i}" if self.offset is not None else None
+                    ),
+                    "height": heights_by_index.get(i),
+                    "sessions": sessions_by_index.get(i, 0),
+                }
+                for i in self.node_indices
+            ]
             return {
-                "running": bool(self.stack),
+                "running": bool(self.nodes),
                 "nodes": nodes,
+                "local_nodes": local_nodes,
                 "seeds": self.seeds,
                 "error": self.error,
             }

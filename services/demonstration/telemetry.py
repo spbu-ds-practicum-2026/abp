@@ -25,11 +25,27 @@ class ShardInfo(BaseModel, extra="forbid", strict=True):
     endpoint: Endpoint
     segments: Annotated[list[Annotated[str, Field(max_length=64)]], Field(max_length=64)] = []
     blocks: Annotated[int, Field(ge=0)] = 0
+    canonical_blocks: Annotated[int, Field(ge=0)] = 0
+    fork_blocks: Annotated[int, Field(ge=0)] = 0
+    min_height: Annotated[int, Field(ge=0)] | None = None
+    max_height: Annotated[int, Field(ge=0)] | None = None
     pending: Annotated[int, Field(ge=0)] = 0
+    range_size: Annotated[int, Field(ge=1)] | None = None
+    segment_size: Annotated[int, Field(ge=1)] | None = None
     writes: Annotated[int, Field(ge=0)] = 0
     reads: Annotated[int, Field(ge=0)] = 0
     last_op: Annotated[str, Field(max_length=24)] | None = None
     last_height: Annotated[int, Field(ge=0)] | None = None
+
+
+class ChainBlockInfo(BaseModel, extra="forbid", strict=True):
+    height: Annotated[int, Field(ge=0, le=2**63 - 1)]
+    hash: Digest
+    prev_hash: Digest | None = None
+    main: bool = True
+    shard: Endpoint | None = None
+    segment: Annotated[str, Field(max_length=64)] | None = None
+    tx_count: Annotated[int, Field(ge=0)] | None = None
 
 
 class MinerInfo(BaseModel, extra="forbid", strict=True):
@@ -50,6 +66,7 @@ class Snapshot(BaseModel, extra="forbid", strict=True):
     sessions: Annotated[list[Endpoint], Field(max_length=32)] = []
     peers: Annotated[list[Endpoint], Field(max_length=32)]
     shards: Annotated[list[ShardInfo], Field(max_length=32)] | None = None
+    blocks: Annotated[list[ChainBlockInfo], Field(max_length=128)] | None = None
     miner: MinerInfo | None = None
 
 

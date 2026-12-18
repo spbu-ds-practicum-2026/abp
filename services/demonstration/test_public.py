@@ -130,6 +130,10 @@ class PublicDashboard(unittest.TestCase):
             ("/api/checks/send/abc", "POST"),
             ("/api/live/start", "POST"),
             ("/api/live/stop", "POST"),
+            ("/api/live/nodes/1/stop", "POST"),
+            ("/api/live/nodes/1/start", "POST"),
+            ("/api/live/nodes/1/shards", "GET"),
+            ("/api/live/nodes/1/blocks/" + "ab" * 32, "GET"),
             ("/api/control/1", "POST"),
         ]:
             with self.assertRaises(HTTPError) as err:

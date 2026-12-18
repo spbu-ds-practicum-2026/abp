@@ -72,7 +72,57 @@ test("visual activity distinguishes payloads and leaves heartbeat traffic quiet"
   assert.equal(describeActivity("push_block", "info").mark, "block");
   assert.equal(describeActivity("PutBlock", "info").tag, "WRITE");
   assert.equal(describeActivity("GetBlock", "info").tag, "READ");
+  assert.equal(describeActivity("blocks", "info").tag, "BLOCKS");
   assert.equal(describeActivity("PutBlock", "warn").mark, "alert");
+});
+
+
+test("buildChainTree renders canonical spine, fork lanes, and competing tips", async () => {
+  const { buildChainTree } = await models;
+  const g = "0".repeat(63) + "1";
+  const a1 = "a".repeat(64);
+  const a2 = "b".repeat(64);
+  const f1 = "c".repeat(64);
+  const sources = [
+    {
+      id: "n1",
+      name: "Node 1",
+      height: 2,
+      tip: a2,
+      blocks: [
+        { height: 0, hash: g, prev_hash: null, main: true, shard: "s1" },
+        { height: 1, hash: a1, prev_hash: g, main: true, shard: "s1" },
+        { height: 2, hash: a2, prev_hash: a1, main: true, shard: "s1" },
+        { height: 1, hash: f1, prev_hash: g, main: false, shard: "s1" },
+      ],
+    },
+    {
+      id: "n2",
+      name: "Node 2",
+      height: 1,
+      tip: f1,
+      blocks: [
+        { height: 0, hash: g, prev_hash: null, main: true, shard: "s2" },
+        { height: 1, hash: f1, prev_hash: g, main: true, shard: "s2" },
+      ],
+    },
+  ];
+  const merged = buildChainTree(sources, "all", false);
+  assert.equal(merged.stats.total, 4);
+  assert.equal(merged.stats.canonical, 3);
+  assert.equal(merged.stats.forks, 1);
+  assert.equal(merged.stats.competingTips, 2);
+  const mainBlock = merged.nodes.find(n => n.hash === a1);
+  const forkBlock = merged.nodes.find(n => n.hash === f1);
+  assert.equal(mainBlock.lane, 0);
+  assert.equal(forkBlock.lane, 1);
+  assert.deepEqual(forkBlock.tips, ["Node 2"]);
+  assert.ok(merged.edges.some(e => e.from === g && e.to === f1 && e.fork));
+
+  const focused = buildChainTree(sources, "all", true);
+  assert.equal(focused.nodes.some(n => n.hash === a2), false);
+  assert.equal(focused.nodes.some(n => n.hash === f1), true);
+  assert.equal(focused.nodes.some(n => n.hash === g), true);
 });
 
 

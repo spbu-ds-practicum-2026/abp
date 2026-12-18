@@ -21,6 +21,8 @@ const operations = {
   SubmitBlock: ["Кандидат от майнера", "work", "POW"],
   push_block: ["Передан блок", "block", "BLOCK"],
   block: ["Обмен блоком", "block", "BLOCK"],
+  blocks: ["Пакет блоков", "block", "BLOCKS"],
+  get_blocks: ["Запрос родителя", "block", "SYNC"],
   TipChanged: ["Обновлена вершина цепочки", "block", "TIP"],
   PutBlock: ["Запись блока на шард", "storage", "WRITE"],
   GetBlock: ["Чтение блока с шарда", "storage", "READ"],

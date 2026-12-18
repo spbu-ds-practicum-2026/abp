@@ -6,8 +6,10 @@ import {
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import ActivityJournal from "./ActivityJournal.vue";
 import ChainAudit from "./ChainAudit.vue";
+import ChainTree from "./ChainTree.vue";
 import LiveScenarioPanel from "./LiveScenarioPanel.vue";
 import NetworkGraph from "./NetworkGraph.vue";
+import ShardPanel from "./ShardPanel.vue";
 import { describeActivity } from "./activity.js";
 import { liveGraph, scenarioGraph } from "./network.js";
 
@@ -114,11 +116,28 @@ const isLab = computed(() => mode.value === "scenarios");
 const automatic = computed(() => mode.value === "automatic");
 const isPlan = computed(() => isLab.value || automatic.value);
 const primaryMode = computed(() => isLab.value ? "scenarios" : "automatic");
-const live = ref({ nodes: [], seeds: [], running: false });
-const walletReady = computed(() => {
-  const node = live.value.nodes[0];
-  return Boolean(node?.connections.some(peer => peer.synced && peer.tip === node.tip));
+const live = ref({ nodes: [], local_nodes: [], seeds: [], running: false });
+const shardDetails = ref({});
+const loadingShardIndex = ref(null);
+const localNodesList = computed(() => {
+  if (live.value.local_nodes?.length) return live.value.local_nodes;
+  const byIndex = new Map((live.value.nodes || []).map(node => [node.index, node]));
+  return [1, 2].map(index => {
+    const running = byIndex.get(index);
+    return {
+      index,
+      id: `Node ${index}`,
+      running: Boolean(running),
+      address: running?.address || null,
+      height: running?.height ?? null,
+      sessions: running?.connections?.length ?? 0,
+    };
+  });
 });
+const allLocalRunning = computed(() => localNodesList.value.length > 0 && localNodesList.value.every(n => n.running));
+const walletReady = computed(() =>
+  (live.value.nodes || []).some(node => node.connections?.some(peer => peer.synced && peer.tip === node.tip))
+);
 const liveScenario = shallowRef({ status: "ready", results: [], catalog: [] });
 const reports = ref([]);
 const checks = ref({ nodes: [] });
@@ -244,6 +263,47 @@ const localChecks = computed(() => {
   return rows;
 });
 const labNodes = computed(() => Object.keys(frame.value.state.nodes || {}));
+const chainSources = computed(() => {
+  if (isPlan.value) {
+    return Object.entries(frame.value.state.nodes || {}).map(([id, node]) => ({
+      id,
+      name: id,
+      tip: node.hash,
+      height: node.height,
+      localIndex: null,
+      blocks: node.blocks || [],
+    }));
+  }
+  const sources = [];
+  const localIds = new Set();
+  const aliases = new Map();
+  for (const node of live.value.nodes || []) {
+    localIds.add(node.address);
+    if (node.identity) aliases.set(node.identity, node.address);
+    sources.push({
+      id: node.address,
+      name: node.id,
+      tip: node.tip,
+      height: node.height,
+      localIndex: node.index,
+      blocks: node.blocks || [],
+    });
+  }
+  for (const report of reports.value || []) {
+    if (!report.online) continue;
+    const id = aliases.get(report.address) || report.address || `id:${report.id}`;
+    if (localIds.has(id)) continue;
+    sources.push({
+      id,
+      name: report.id,
+      tip: report.tip,
+      height: report.height,
+      localIndex: null,
+      blocks: report.blocks || [],
+    });
+  }
+  return sources;
+});
 const labEvidence = computed(() => {
   const nodes = Object.values(frame.value.state.nodes || {});
   if (!nodes.length) return null;
@@ -337,7 +397,20 @@ function refreshLive() {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = Promise.allSettled(["/api/live", "/api/nodes", "/api/checks"].map(path => request(path)))
     .then(([state, telemetry, audit]) => {
-      if (state.status === "fulfilled") { live.value = state.value; liveLoaded.value = true; }
+      if (state.status === "fulfilled") {
+        live.value = state.value;
+        liveLoaded.value = true;
+        const activeIndices = new Set((state.value.nodes || []).map(n => n.index));
+        const nextDetails = { ...shardDetails.value };
+        let pruned = false;
+        for (const key of Object.keys(nextDetails)) {
+          if (!activeIndices.has(Number(key))) {
+            delete nextDetails[key];
+            pruned = true;
+          }
+        }
+        if (pruned) shardDetails.value = nextDetails;
+      }
       if (telemetry.status === "fulfilled") reports.value = telemetry.value;
       if (audit.status === "fulfilled") {
         checks.value = audit.value;
@@ -346,6 +419,36 @@ function refreshLive() {
     })
     .finally(() => { refreshInFlight = null; });
   return refreshInFlight;
+}
+async function loadShardDetails(index) {
+  if (index == null || loadingShardIndex.value === index) return;
+  loadingShardIndex.value = index;
+  try {
+    const data = await request(`/api/live/nodes/${index}/shards?limit=48`);
+    shardDetails.value = { ...shardDetails.value, [index]: data };
+  } catch (error) {
+    notify(error.message || "Не удалось прочитать данные шардов");
+  } finally {
+    if (loadingShardIndex.value === index) loadingShardIndex.value = null;
+  }
+}
+async function inspectBlock(block) {
+  const payload = { ...block, loading: false, full: null, error: null };
+  showDetail("block", `Блок #${block.height}`, payload);
+  if (!isPlan.value && block.localIndex != null && block.hash) {
+    payload.loading = true;
+    detail.value = { type: "block", title: `Блок #${block.height}`, payload: { ...payload } };
+    try {
+      const full = await request(`/api/live/nodes/${block.localIndex}/blocks/${block.hash}`);
+      if (detail.value?.type === "block" && detail.value.payload.hash === block.hash) {
+        detail.value = { ...detail.value, payload: { ...detail.value.payload, loading: false, full } };
+      }
+    } catch (error) {
+      if (detail.value?.type === "block" && detail.value.payload.hash === block.hash) {
+        detail.value = { ...detail.value, payload: { ...detail.value.payload, loading: false, error: error.message } };
+      }
+    }
+  }
 }
 function receiveLive(event) {
   const data = JSON.parse(event.data);
@@ -431,9 +534,23 @@ function stopLiveScenario() {
 }
 function toggleLive() {
   return perform("network", async () => {
-    const action = live.value.running ? "stop" : "start";
+    const action = allLocalRunning.value ? "stop" : "start";
     live.value = await request("/api/live/" + action, "POST");
     await refreshLive();
+    for (const node of live.value.nodes || []) loadShardDetails(node.index);
+  });
+}
+function toggleLocalNode(node) {
+  return perform(`node-${node.index}`, async () => {
+    const action = node.running ? "stop" : "start";
+    live.value = await request(`/api/live/nodes/${node.index}/${action}`, "POST");
+    await refreshLive();
+    if (action === "start") {
+      loadShardDetails(node.index);
+      notify(`${node.id} включена`);
+    } else {
+      notify(`${node.id} отключена`);
+    }
   });
 }
 function preview(demo = false) {
@@ -657,6 +774,30 @@ onBeforeUnmount(() => {
         <p v-if="automatic" class="muted small plan-note">Прогон использует отдельный genesis и собственные ноды, майнеры и шарды.</p>
       </div>
       <div v-else class="controls-content">
+        <div class="local-nodes-section">
+          <div class="local-nodes-head">
+            <h3><ui-icon name="server"></ui-icon> Локальные ноды</h3>
+            <button type="button" class="text-button live-toggle" :disabled="!liveLoaded || Boolean(pending)" @click="toggleLive">
+              {{ allLocalRunning ? 'Выключить все' : 'Включить все' }}
+            </button>
+          </div>
+          <div class="local-node-list">
+            <div v-for="node in localNodesList" :key="node.index" class="local-node-row">
+              <div class="local-node-info">
+                <span class="local-node-dot" :class="node.running ? 'online' : 'offline'"></span>
+                <div>
+                  <strong>{{ node.id }}</strong>
+                  <small>{{ node.running ? `Блок #${node.height ?? 0} · пиров ${node.sessions ?? 0}` : 'Отключена' }}</small>
+                </div>
+              </div>
+              <button type="button" class="button local-node-btn" :class="{ primary: !node.running }"
+                :disabled="!liveLoaded || Boolean(pending)" @click="toggleLocalNode(node)">
+                <ui-icon :name="node.running ? 'power' : 'play'"></ui-icon>
+                {{ node.running ? 'Выкл.' : 'Вкл.' }}
+              </button>
+            </div>
+          </div>
+        </div>
         <div v-if="localChecks.length" class="check-list">
           <div v-for="[label, ok] in localChecks" :key="label" class="check-row">
             <span>{{ label }}</span>
@@ -665,7 +806,7 @@ onBeforeUnmount(() => {
             </span>
           </div>
         </div>
-        <p v-else class="muted small">{{ !liveLoaded ? 'Получаем данные…' : live.error || 'Для сверки нужны две локальные ноды.' }}</p>
+        <p v-else class="muted small">{{ !liveLoaded ? 'Получаем данные…' : live.error || 'Для сверки включите обе локальные ноды.' }}</p>
         <div class="check-toolbar">
           <span v-if="lastCheck">Сверка в {{ formatTime.format(lastCheck) }}</span>
           <button type="button" class="text-button" @click="refreshLive"><ui-icon name="refresh-cw"></ui-icon> Обновить</button>
@@ -688,13 +829,15 @@ onBeforeUnmount(() => {
             Статус {{ short(checks.tx, 19) }} <ui-icon name="chevron-right"></ui-icon>
           </button>
         </div>
-        <button type="button" class="text-button live-toggle" :disabled="!liveLoaded || Boolean(pending)" @click="toggleLive">
-          <ui-icon :name="live.running ? 'square' : 'play'"></ui-icon>
-          {{ live.running ? 'Остановить локальные ноды' : 'Запустить локальные ноды' }}
-        </button>
       </div>
     </aside>
   </div>
+
+  <ChainTree :sources="chainSources" :is-lab="isPlan" @inspect-block="inspectBlock" />
+
+  <ShardPanel :is-lab="isPlan" :live-nodes="live.nodes" :reports="reports"
+    :lab-nodes="frame.state.nodes || {}" :details-by-index="shardDetails" :loading-index="loadingShardIndex"
+    @load-node="loadShardDetails" @inspect-block="inspectBlock" />
 
   <ActivityJournal :is-lab="isPlan" :event-count="activeLog.length" :visible-log="visibleLog"
     :filter="logFilter" :active-step-index="isLab ? stepIndex : -1" :can-jump="isLab && totalSteps > 0"
@@ -718,7 +861,53 @@ onBeforeUnmount(() => {
           </template>
           <template v-if="detail.type === 'component'">
             <p class="detail-note"><ui-icon :name="roleIcons[detail.payload.type]"></ui-icon>{{ detail.payload.note }}</p>
+            <div v-if="!isPlan && detail.payload.type === 'node' && detail.payload.data?.index" class="toolbar" style="margin-top: 10px;">
+              <button type="button" class="button" :disabled="Boolean(pending)"
+                @click="toggleLocalNode({ index: detail.payload.data.index, id: detail.payload.name, running: true }); closeDetail(false)">
+                <ui-icon name="power"></ui-icon> Выключить {{ detail.payload.name }}
+              </button>
+            </div>
+            <dl v-if="detail.payload.type === 'shard'" class="facts" style="margin-top: 10px;">
+              <dt>Адрес</dt><dd><code>{{ detail.payload.data.endpoint || detail.payload.id }}</code></dd>
+              <dt>Блоков</dt><dd>{{ detail.payload.data.blocksCount ?? detail.payload.data.blocks ?? '—' }}
+                <template v-if="detail.payload.data.fork_blocks != null"> (основных {{ detail.payload.data.canonical_blocks }}, форков {{ detail.payload.data.fork_blocks }})</template>
+              </dd>
+              <dt>Сегменты</dt><dd>{{ (detail.payload.data.segments || []).join(', ') || '—' }}</dd>
+              <template v-if="detail.payload.data.writes != null || detail.payload.data.reads != null">
+                <dt>Операции</dt><dd>PutBlock: {{ detail.payload.data.writes ?? 0 }} · GetBlock: {{ detail.payload.data.reads ?? 0 }}</dd>
+              </template>
+            </dl>
             <pre>{{ pretty((model.items.find(item => item.id === detail.payload.id) || detail.payload).data) }}</pre>
+          </template>
+          <template v-if="detail.type === 'block'">
+            <dl class="facts">
+              <dt>Высота</dt><dd>#{{ detail.payload.height }}</dd>
+              <dt>Ветвь</dt>
+              <dd>
+                <span class="chain-badge" :class="detail.payload.main ? 'main' : 'fork'">
+                  {{ detail.payload.main ? 'Основная цепочка' : 'Боковая ветвь (форк)' }}
+                </span>
+              </dd>
+              <dt>Хеш</dt><dd><code>{{ detail.payload.hash }}</code></dd>
+              <dt>Родитель</dt><dd><code>{{ detail.payload.prev || detail.payload.prev_hash || '0'.repeat(64) }}</code></dd>
+              <template v-if="detail.payload.nodes?.length">
+                <dt>Ноды</dt><dd>{{ detail.payload.nodes.join(', ') }}</dd>
+              </template>
+              <template v-if="detail.payload.tips?.length">
+                <dt>Вершина у</dt><dd>{{ detail.payload.tips.join(', ') }}</dd>
+              </template>
+              <template v-if="detail.payload.shards?.length">
+                <dt>Шард</dt><dd><code>{{ detail.payload.shards.join(', ') }}</code></dd>
+              </template>
+              <template v-if="detail.payload.full">
+                <dt>Размер</dt><dd>{{ detail.payload.full.size }} B</dd>
+                <dt>Транзакции</dt><dd>{{ detail.payload.full.transactions_count }}</dd>
+              </template>
+            </dl>
+            <p v-if="detail.payload.loading" class="muted small">Загружаем тело блока с шарда…</p>
+            <p v-if="detail.payload.error" class="dialog-notice">{{ detail.payload.error }}</p>
+            <pre v-if="detail.payload.full">{{ pretty(detail.payload.full.block) }}</pre>
+            <pre v-else-if="detail.payload.tx">{{ pretty({ hash: detail.payload.hash, prev: detail.payload.prev, nonce: detail.payload.nonce, transactions: detail.payload.tx }) }}</pre>
           </template>
           <template v-if="detail.type === 'event'">
             <p>{{ detail.payload.route }} · {{ formatTime.format(detail.payload.at) }}</p>

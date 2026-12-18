@@ -29,7 +29,12 @@ export function topology(local, reports) {
 
 function formatShardNote(shard) {
   const parts = [];
-  if (Number.isFinite(shard.blocks)) parts.push("Блоков: " + shard.blocks);
+  if (Number.isFinite(shard.blocks)) {
+    const forks = Number.isFinite(shard.fork_blocks) && shard.fork_blocks > 0
+      ? " (+" + shard.fork_blocks + " форк)"
+      : "";
+    parts.push("Блоков: " + shard.blocks + forks);
+  }
   if (shard.segments?.length) parts.push(shard.segments.slice(-2).join(", "));
   const ops = [];
   if (shard.writes) ops.push("W:" + shard.writes);
@@ -291,4 +296,188 @@ export function graphPositions(items, compact) {
     });
   });
   return positions;
+}
+
+export function buildChainTree(sources, selectedNode = "all", forksOnly = false) {
+  const activeSources = selectedNode === "all"
+    ? sources
+    : sources.filter(src => src.id === selectedNode);
+  const byHash = new Map();
+  const tipsByHash = new Map();
+
+  for (const source of activeSources) {
+    if (source.tip) {
+      const list = tipsByHash.get(source.tip) || [];
+      if (!list.includes(source.name)) list.push(source.name);
+      tipsByHash.set(source.tip, list);
+    }
+    for (const raw of source.blocks || []) {
+      const hash = raw.hash;
+      if (!hash) continue;
+      const height = raw.height ?? raw.h ?? 0;
+      const prev = raw.prev_hash ?? raw.prev ?? null;
+      const normalizedPrev = prev && !/^0{64}$/.test(prev) ? prev : null;
+      const existing = byHash.get(hash);
+      const isMain = Boolean(raw.main);
+      const txCount = raw.tx_count ?? (Array.isArray(raw.tx) ? raw.tx.length : null);
+      if (!existing) {
+        byHash.set(hash, {
+          hash,
+          height,
+          prev: normalizedPrev,
+          mainOn: isMain ? [source.name] : [],
+          forkOn: isMain ? [] : [source.name],
+          nodes: [source.name],
+          localIndex: source.localIndex ?? null,
+          shards: raw.shard ? [raw.shard] : [],
+          segment: raw.segment || null,
+          txCount,
+          tx: Array.isArray(raw.tx) ? raw.tx : null,
+          nonce: raw.nonce ?? null,
+        });
+      } else {
+        if (!existing.nodes.includes(source.name)) existing.nodes.push(source.name);
+        if (isMain && !existing.mainOn.includes(source.name)) existing.mainOn.push(source.name);
+        if (!isMain && !existing.forkOn.includes(source.name)) existing.forkOn.push(source.name);
+        if (raw.shard && !existing.shards.includes(raw.shard)) existing.shards.push(raw.shard);
+        if (existing.localIndex == null && source.localIndex != null) existing.localIndex = source.localIndex;
+        if (existing.txCount == null && txCount != null) existing.txCount = txCount;
+        if (!existing.tx && Array.isArray(raw.tx)) existing.tx = raw.tx;
+      }
+    }
+  }
+
+  // Determine the primary canonical spine for the selected view.
+  const canonicalSet = new Set();
+  if (selectedNode !== "all") {
+    for (const item of byHash.values()) {
+      if (item.mainOn.length > 0) canonicalSet.add(item.hash);
+    }
+  } else if (activeSources.length) {
+    const primary = [...activeSources].sort((a, b) => (b.height ?? -1) - (a.height ?? -1))[0];
+    let cursor = primary?.tip && byHash.has(primary.tip) ? byHash.get(primary.tip) : null;
+    const visited = new Set();
+    while (cursor && !visited.has(cursor.hash)) {
+      visited.add(cursor.hash);
+      canonicalSet.add(cursor.hash);
+      cursor = cursor.prev ? byHash.get(cursor.prev) : null;
+    }
+    if (!canonicalSet.size) {
+      for (const item of byHash.values()) {
+        if (item.mainOn.length > 0) canonicalSet.add(item.hash);
+      }
+    }
+  }
+
+  const allItems = [...byHash.values()].map(item => {
+    const tips = tipsByHash.get(item.hash) || [];
+    const main = canonicalSet.has(item.hash);
+    return { ...item, main, tips };
+  });
+
+  const forkHashes = new Set(allItems.filter(item => !item.main).map(item => item.hash));
+  const forkHeights = new Set();
+  for (const item of allItems) {
+    if (!item.main) {
+      forkHeights.add(item.height);
+      if (item.prev && byHash.has(item.prev)) forkHeights.add(byHash.get(item.prev).height);
+    }
+  }
+
+  const filtered = forksOnly && forkHashes.size
+    ? allItems.filter(item => !item.main || forkHeights.has(item.height))
+    : allItems;
+
+  const heights = [...new Set(filtered.map(item => item.height))].sort((a, b) => a - b);
+  const colIndex = new Map(heights.map((h, idx) => [h, idx]));
+  const occupied = new Map();
+  const laneByHash = new Map();
+  const sorted = [...filtered].sort((a, b) =>
+    a.height - b.height || (a.main === b.main ? a.hash.localeCompare(b.hash) : a.main ? -1 : 1)
+  );
+
+  let maxLane = 0;
+  for (const item of sorted) {
+    const col = colIndex.get(item.height);
+    const used = occupied.get(col) || new Set();
+    let lane;
+    if (item.main && !used.has(0)) {
+      lane = 0;
+    } else {
+      const parentLane = item.prev ? laneByHash.get(item.prev) : undefined;
+      if (parentLane != null && parentLane > 0 && !used.has(parentLane)) {
+        lane = parentLane;
+      } else {
+        lane = item.main ? 0 : 1;
+        while (used.has(lane)) lane += 1;
+      }
+    }
+    used.add(lane);
+    occupied.set(col, used);
+    laneByHash.set(item.hash, lane);
+    if (lane > maxLane) maxLane = lane;
+  }
+
+  const cardW = 166;
+  const cardH = 74;
+  const gapX = 46;
+  const gapY = 26;
+  const padX = 20;
+  const padY = 34;
+
+  const nodes = sorted.map(item => {
+    const col = colIndex.get(item.height);
+    const lane = laneByHash.get(item.hash);
+    const x = padX + col * (cardW + gapX);
+    const y = padY + lane * (cardH + gapY);
+    return { ...item, col, lane, x, y, width: cardW, heightPx: cardH };
+  });
+
+  const positioned = new Map(nodes.map(node => [node.hash, node]));
+  const edges = [];
+  for (const node of nodes) {
+    if (!node.prev || !positioned.has(node.prev)) continue;
+    const parent = positioned.get(node.prev);
+    const x1 = parent.x + cardW;
+    const y1 = parent.y + cardH / 2;
+    const x2 = node.x;
+    const y2 = node.y + cardH / 2;
+    const mid = (x1 + x2) / 2;
+    const path = y1 === y2
+      ? `M ${x1} ${y1} L ${x2} ${y2}`
+      : `M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`;
+    edges.push({
+      id: parent.hash + "->" + node.hash,
+      from: parent.hash,
+      to: node.hash,
+      path,
+      fork: !node.main || !parent.main,
+    });
+  }
+
+  const columns = heights.map((height, idx) => ({
+    height,
+    x: padX + idx * (cardW + gapX),
+    width: cardW,
+    hasFork: filtered.some(item => item.height === height && !item.main),
+  }));
+
+  const width = Math.max(460, padX * 2 + Math.max(1, heights.length) * cardW + Math.max(0, heights.length - 1) * gapX);
+  const height = padY + (maxLane + 1) * cardH + maxLane * gapY + 22;
+
+  return {
+    nodes,
+    edges,
+    columns,
+    lanes: maxLane + 1,
+    width,
+    height,
+    stats: {
+      total: allItems.length,
+      canonical: allItems.filter(item => item.main).length,
+      forks: forkHashes.size,
+      maxHeight: allItems.length ? Math.max(...allItems.map(item => item.height)) : null,
+      competingTips: [...tipsByHash.keys()].length,
+    },
+  };
 }

@@ -69,12 +69,13 @@ class LiveChecks:
                 raise HTTPException(409, self.error or "Кошелёк не настроен")
             if not self.live.nodes:
                 raise HTTPException(409, "Запустите ноды P2P")
-            store, peer = self.live.nodes[1]
+            index = 1 if 1 in self.live.nodes else min(self.live.nodes)
+            store, peer = self.live.nodes[index]
             genesis, _, tip = await store.canonical_summary()
             if not any(s.initialized and s.remote_tip == tip.hex() for s in peer.sessions.values()):
-                raise HTTPException(409, "У Node 1 нет синхронизированного пира")
-            client = self.live.clients[1]
-            node = self.live.address(1)
+                raise HTTPException(409, f"У Node {index} нет синхронизированного пира")
+            client = self.live.clients[index]
+            node = self.live.address(index)
             try:
                 async with asyncio.timeout(4):
                     response = await client.prepare_transaction(
