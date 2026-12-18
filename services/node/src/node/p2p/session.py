@@ -84,6 +84,8 @@ class Session(Link):
         self._pull_pending = False
         self._last_inventory = asyncio.get_running_loop().time()
         self.outgoing = outgoing
+        self.remote_height: int | None = None
+        self.remote_tip: str | None = None
         self._response: asyncio.Future[Message] | None = None
         self._inbox: asyncio.Queue[Message] = asyncio.Queue(64)
         self._outbox: asyncio.Queue[Block | Transaction | Message] = asyncio.Queue(64)
@@ -201,6 +203,14 @@ class Session(Link):
                 seq = msg.get("seq")
                 if type(seq) is not int or seq < 1:
                     raise ProtocolError("Invalid heartbeat sequence")
+                tip = msg.get("tip")
+                if (
+                    not isinstance(tip, str)
+                    or len(tip) != 64
+                    or any(c not in "0123456789abcdef" for c in tip)
+                ):
+                    raise ProtocolError("Invalid heartbeat tip")
+                self.remote_height, self.remote_tip = height, tip
                 await send(self.writer, {"type": "heartbeat_ack", "seq": seq})
                 self._schedule_sync(height)
             elif kind == "heartbeat_ack":
