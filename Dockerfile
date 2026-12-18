@@ -54,9 +54,17 @@ COPY --from=install-node /opt/venv /opt/venv
 EXPOSE 8000 5051 5052
 CMD ["python", "-m", "node"]
 
+FROM node:22-bookworm-slim AS build-demonstration-ui
+WORKDIR /app/services/demonstration/frontend
+COPY services/demonstration/frontend/package*.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci
+COPY services/demonstration/frontend/ ./
+RUN npm run build
+
 FROM runtime AS demonstration
 COPY --from=install-node /opt/venv /opt/venv
-COPY services/demonstration/ /app/services/demonstration/
+COPY services/demonstration/*.py /app/services/demonstration/
+COPY --from=build-demonstration-ui /app/services/demonstration/frontend/dist/ /app/services/demonstration/frontend/dist/
 WORKDIR /app
 ENV DEMO_HOST=0.0.0.0 DEMO_PORT=8787 PYTHONDONTWRITEBYTECODE=1
 EXPOSE 8787

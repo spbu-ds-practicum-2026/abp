@@ -55,6 +55,24 @@ class TestDemo(unittest.IsolatedAsyncioTestCase):
 
 
 class TestConsole(unittest.IsolatedAsyncioTestCase):
+    async def test_same_scenario_runs_in_independent_modes(self):
+        import asyncio
+
+        from .app import Console
+
+        guided, automatic = Console(), Console(automatic=True)
+        self.addAsyncCleanup(guided.close)
+        self.addAsyncCleanup(automatic.close)
+        await guided.control("i2", paused=True)
+        await automatic.control("i2")
+        async with asyncio.timeout(12):
+            await automatic.task
+        self.assertEqual(automatic.status, "passed")
+        self.assertEqual(guided.status, "running")
+        self.assertFalse(guided.gate.is_set())
+        self.assertEqual(len(guided.events), 1)
+        self.assertNotEqual(guided.lab.addresses["A"], automatic.lab.addresses["A"])
+
     async def test_pause_step_stop_and_restart(self):
         import asyncio
         import json

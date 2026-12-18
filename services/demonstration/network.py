@@ -13,6 +13,8 @@ from core.block import Block
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from node.allocation import AllocationConfig
 from node.grpc.generated.pmwallet import v1 as rpc
+from node.grpc.generated.pmwallet.mining import v1 as mining
+from node.grpc.mining_service import MiningService
 from node.grpc.server import NodeGrpcServer
 from node.grpc.service import NodeService
 from node.p2p.service import P2PService, receive, send
@@ -102,7 +104,7 @@ class Node:
         stack.push_async_callback(self.peer.close)
         self.port = self.peer.server.sockets[0].getsockname()[1]
         self.gateway = Gateway(self.store)
-        server = NodeGrpcServer([self.gateway])
+        server = NodeGrpcServer([self.gateway, MiningService(self.store)])
         await server.start("127.0.0.1", 0)
         stack.push_async_callback(server.wait_closed)
         stack.callback(server.close)
@@ -110,6 +112,7 @@ class Node:
         channel = grpc.aio.insecure_channel(f"127.0.0.1:{port}")
         stack.push_async_callback(channel.close)
         self.client = rpc.NodeServiceStub(channel)
+        self.mining = mining.MiningServiceStub(channel)
 
     async def close(self):
         if hasattr(self, "stack"):

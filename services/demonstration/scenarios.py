@@ -1,12 +1,13 @@
 import asyncio
 import json
 from dataclasses import replace
+from threading import Event
 
 from core.block import Block
 from core.miner import Miner
 from node.grpc.service import transaction_from_message, transaction_to_message
 
-from .network import Network, check, rpc
+from .network import Network, check, mining, rpc
 
 
 def sign(tx, key):
@@ -122,19 +123,28 @@ class Scenarios(Network):
         )
 
     async def mine(self, n="N1", times=1):
+        node = self.nodes[n]
         for _ in range(times):
-            store = self.nodes[n].store
+            store = node.store
             m = "M" + n[1]
-            tip = await store.get_tip_block()
+            async with asyncio.timeout(10):
+                template = await node.mining.get_block_template(
+                    mining.GetBlockTemplateRequest(miner_address=self.addresses[m])
+                )
+            block = Block.from_bytes(template.block)
             await self.event(
                 n,
                 m,
-                "Proof of Work",
-                f"Поиск nonce для блока #{tip.header.height + 1}",
-                parent=tip.block_hash.hex(),
-                difficulty=tip.header.difficulty_bits,
+                "GetBlockTemplate",
+                f"Шаблон получен по gRPC · поиск nonce для блока #{block.header.height}",
+                parent=block.header.prev_hash,
+                difficulty=block.header.difficulty_bits,
             )
-            block = await self.build(n)
+            stop = Event()
+            try:
+                await asyncio.to_thread(Miner().mine, block, stop)
+            finally:
+                stop.set()
             await self.event(
                 m,
                 n,
@@ -144,9 +154,12 @@ class Scenarios(Network):
                 hash=block.block_hash.hex(),
             )
             async with asyncio.timeout(10):
-                check(await store.submit_mined_block(block), "Кандидат отклонён")
+                result = await node.mining.submit_mined_block(
+                    mining.SubmitMinedBlockRequest(block=block.to_bytes())
+                )
+                check(result.canonical, "Кандидат отклонён")
             check(
-                (await store.get_tip_header()).height == tip.header.height + 1,
+                (await store.get_tip_header()).block_hash == block.block_hash,
                 "Неверный шаг майнинга",
             )
             await self.committed(n, block)

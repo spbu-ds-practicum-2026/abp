@@ -122,6 +122,10 @@ class PublicDashboard(unittest.TestCase):
             ("/api/events", "GET"),
             ("/api/live", "GET"),
             ("/api/checks", "GET"),
+            ("/api/checks/scenarios", "GET"),
+            ("/api/checks/scenarios", "POST"),
+            ("/api/checks/scenarios/stop", "POST"),
+            ("/api/checks/scenarios/demo/" + "ab" * 32, "POST"),
             ("/api/checks/preview", "POST"),
             ("/api/checks/send/abc", "POST"),
             ("/api/live/start", "POST"),
@@ -138,6 +142,10 @@ class PublicDashboard(unittest.TestCase):
         self.assertEqual(err.exception.code, 400)
         with request("/", auth) as r:
             self.assertIn(b"PM Wallet", r.read())
+        with request("/api/checks/scenarios", auth) as r:
+            data = json.load(r)
+            self.assertEqual(data["status"], "ready")
+            self.assertEqual(len(data["catalog"]), 12)
         payload = snapshot("node-1", 42).model_dump()
         with self.assertRaises(HTTPError) as err:
             post_snapshot(url, password, payload)

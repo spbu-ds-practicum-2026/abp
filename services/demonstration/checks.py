@@ -1,12 +1,16 @@
 """Read production node state and submit only the server-configured test transfer."""
 
+import asyncio
 import hashlib
 import os
 import re
 
+import grpc
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import APIRouter, HTTPException, Request, Response
+from node.grpc.service import transaction_from_message, transaction_to_message
 
+from .network import rpc
 from .scenarios import sign
 
 checks_router = APIRouter()
@@ -69,13 +73,32 @@ class LiveChecks:
             genesis, _, tip = await store.canonical_summary()
             if not any(s.initialized and s.remote_tip == tip.hex() for s in peer.sessions.values()):
                 raise HTTPException(409, "У Node 1 нет синхронизированного пира")
+            client = self.live.clients[1]
+            node = self.live.address(1)
             try:
-                unsigned = await store.prepare_transaction(self.public, self.recipient, self.amount)
+                async with asyncio.timeout(4):
+                    response = await client.prepare_transaction(
+                        rpc.PrepareTransactionRequest(
+                            sender_public_key=self.public,
+                            recipient_address=self.recipient,
+                            amount=self.amount,
+                        )
+                    )
+                unsigned = transaction_from_message(response.unsigned_transaction)
                 tx = sign(unsigned, self.key)
-                if expected is not None:
+                if expected is None:
+                    self.live.emit("client:wallet", node, "PrepareTransaction", tx.tx_id)
+                else:
                     if expected != tx.tx_id:
                         raise HTTPException(409, "Транзакция изменилась. Повторите проверку")
-                    self.last_tx = await store.submit_transaction(tx)
+                    async with asyncio.timeout(4):
+                        result = await client.submit_transaction(
+                            rpc.SubmitTransactionRequest(
+                                signed_transaction=transaction_to_message(tx)
+                            )
+                        )
+                    self.last_tx = result.tx_id
+                    self.live.emit("client:wallet", node, "SubmitTransaction", self.last_tx)
                 return {
                     "sender": self.address,
                     "recipient": self.recipient,
@@ -85,6 +108,15 @@ class LiveChecks:
                 }
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
+            except TimeoutError as exc:
+                raise HTTPException(503, "Нода не вернула результат gRPC вовремя") from exc
+            except grpc.aio.AioRpcError as exc:
+                if exc.code() in (
+                    grpc.StatusCode.INVALID_ARGUMENT,
+                    grpc.StatusCode.FAILED_PRECONDITION,
+                ):
+                    raise HTTPException(409, exc.details()) from exc
+                raise HTTPException(503, "Нода не вернула результат gRPC") from exc
 
 
 @checks_router.get("/api/checks")

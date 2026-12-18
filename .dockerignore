@@ -26,6 +26,8 @@ services/shard/src/shard/generated/**/*_pb2*.py
 **/__pycache__/
 !services/demonstration/
 !services/demonstration/*.py
-!services/demonstration/static/
-!services/demonstration/static/**
+!services/demonstration/frontend/
+!services/demonstration/frontend/**
+services/demonstration/frontend/node_modules/
+services/demonstration/frontend/dist/
 services/demonstration/test_*.py

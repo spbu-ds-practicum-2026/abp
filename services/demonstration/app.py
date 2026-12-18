@@ -8,18 +8,21 @@ import tempfile
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 os.environ.setdefault("GRPC_DNS_RESOLVER", "native")
 
 import grpc
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .access import OperatorAccess, public_domain
 from .checks import LiveChecks, checks_router
 from .live import LiveNetwork
+from .live_scenarios import LiveScenarios
+from .live_scenarios import router as live_scenarios_router
 from .network import rpc
 from .scenarios import Scenarios
 from .telemetry import Registry, router
@@ -29,10 +32,12 @@ CASES = {"1", "2", "2b", "3", "4", "all", "i1", "i2", "i3", "i4", "i5"}
 
 
 class Console:
-    def __init__(self):
+    def __init__(self, *, automatic=False):
+        self.automatic = automatic
         self.listeners = set()
-        self.speed = 1
+        self.speed = 4 if automatic else 1
         self.task = None
+        self.lab = None
         self.gate = asyncio.Event()
         self.gate.set()
         self.step = False
@@ -78,7 +83,8 @@ class Console:
 
     async def execute(self, case):
         try:
-            await self.lab.close()
+            if self.lab is not None:
+                await self.lab.close()
             if case == "reset":
                 await self.reset()
                 return
@@ -102,12 +108,17 @@ class Console:
         finally:
             self.publish()
 
-    async def control(self, action):
+    async def control(self, action, *, paused=False):
         busy = self.task and not self.task.done()
+        if self.automatic and action not in CASES | {"stop", "reset"}:
+            raise HTTPException(400, "Автоматический прогон выполняется без пошагового управления")
         if action in CASES or action == "reset":
             if busy:
                 raise HTTPException(409, "Прогон уже идёт")
-            self.gate.set()
+            if paused and not self.automatic:
+                self.gate.clear()
+            else:
+                self.gate.set()
             self.step = False
             self.status = "running"
             self.events = []
@@ -129,6 +140,12 @@ class Console:
         else:
             raise HTTPException(400, "Команда недоступна")
         self.publish()
+
+    async def close(self):
+        if self.task and not self.task.done():
+            await self.control("stop")
+        if self.lab is not None:
+            await self.lab.close()
 
     async def stream(self):
         listener = asyncio.Event()
@@ -169,7 +186,9 @@ async def lifespan(app):
     temp = tempfile.TemporaryDirectory(prefix="pm-live-")
     live = app.state.live = LiveNetwork(Path(os.getenv("DEMO_LIVE_DATA") or temp.name))
     app.state.checks = LiveChecks(live)
+    app.state.live_scenarios = LiveScenarios(app.state.checks)
     console = app.state.console = Console()
+    automatic_console = app.state.automatic_console = Console(automatic=True)
     try:
         await console.reset()
         if os.getenv("DEMO_LIVE_AUTO", "1") == "1":
@@ -178,16 +197,16 @@ async def lifespan(app):
             app.state.client = rpc.NodeServiceStub(channel)
             yield
     finally:
+        await app.state.live_scenarios.stop(force=True)
         await live.stop()
         temp.cleanup()
-        if console.task and not console.task.done():
-            await console.control("stop")
-        await console.lab.close()
+        await asyncio.gather(console.close(), automatic_console.close())
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(router)
 app.include_router(checks_router)
+app.include_router(live_scenarios_router)
 domain = public_domain()
 hosts = ["127.0.0.1", "localhost"]
 if domain:
@@ -225,26 +244,34 @@ async def live_control(action: str, request: Request):
     if action == "start":
         await live.start()
     elif action == "stop":
+        await app.state.live_scenarios.stop()
         await live.stop()
     else:
         raise HTTPException(404)
     return await live.snapshot()
 
 
+PlanMode = Literal["guided", "automatic"]
+
+
+def plan_console(mode):
+    return app.state.automatic_console if mode == "automatic" else app.state.console
+
+
 @app.get("/api/events")
-async def events():
+async def events(mode: PlanMode = "guided"):
     return StreamingResponse(
-        app.state.console.stream(),
+        plan_console(mode).stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 
 @app.post("/api/control/{action}")
-async def control(action: str, request: Request):
+async def control(action: str, request: Request, mode: PlanMode = "guided", paused: bool = False):
     if request.headers.get("x-pm-demo") != "1":
         raise HTTPException(403)
-    await app.state.console.control(action)
+    await plan_console(mode).control(action, paused=paused)
     return {"ok": True}
 
 
@@ -267,4 +294,17 @@ async def remote(key: str = "00" * 32, tx: bool = False):
         raise HTTPException(503, "Нет ответа от ноды по TLS") from e
 
 
-app.mount("/", StaticFiles(directory=Path(__file__).with_name("static"), html=True))
+static = Path(__file__).with_name("frontend") / "dist"
+
+
+@app.get("/", include_in_schema=False)
+async def dashboard():
+    index = static / "index.html"
+    if not index.is_file():
+        raise HTTPException(
+            503, "Соберите интерфейс в services/demonstration/frontend: npm ci && npm run build"
+        )
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
+app.mount("/assets", StaticFiles(directory=static / "assets", check_dir=False))
