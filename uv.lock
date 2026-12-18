@@ -13,6 +13,7 @@ members = [
     "core",
     "miner",
     "node",
+    "obs",
     "shard",
 ]
 
@@ -852,6 +853,37 @@ requires-dist = [
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.37" },
     { name = "structlog", specifier = ">=26.1.0" },
     { name = "uvicorn", extras = ["standard", "standart"], specifier = ">=0.54.0" },
+]
+
+[[package]]
+name = "obs"
+version = "0.1.0"
+source = { editable = "services/obs/backend" }
+dependencies = [
+    { name = "core" },
+    { name = "cryptography" },
+    { name = "dishka" },
+    { name = "fastapi" },
+    { name = "grpcio" },
+    { name = "node" },
+    { name = "pydantic" },
+    { name = "shard" },
+    { name = "starlette" },
+    { name = "uvicorn", extra = ["standard"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "core", editable = "services/core" },
+    { name = "cryptography", specifier = ">=50.0" },
+    { name = "dishka", specifier = ">=1.7.2" },
+    { name = "fastapi", specifier = ">=0.165.0" },
+    { name = "grpcio", specifier = ">=1.85.3" },
+    { name = "node", editable = "services/node" },
+    { name = "pydantic", specifier = ">=2" },
+    { name = "shard", editable = "services/shard" },
+    { name = "starlette" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
 ]
 
 [[package]]

@@ -11,14 +11,6 @@ MINER_ADDRESS=abababababababababababababababababababababababababababababababab d
 ```
 
 Замени адрес из примера своим. Контейнер подключается к `node:5052` через DNS Compose; фиксированный IP не нужен.
-Майнер работает с первым узлом (`node`). Чтобы одновременно запустить второй
-узел и настроить P2P-обмен между ними, добавь профиль `p2p`:
-
-```bash
-MINER_ADDRESS=abababababababababababababababababababababababababababababababab \
-  docker compose --profile mining --profile p2p up --build --wait
-```
-
 Подробности P2P-настройки и проверка — в [README ноды](../node/README.md#обмен-между-узлами).
 
 ## Через uv

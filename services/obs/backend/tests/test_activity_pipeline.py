@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from .live import LiveNetwork
-from .telemetry import Registry, Snapshot, accept_snapshot
+from obs.live import LiveNetwork
+from obs.telemetry import Registry, Snapshot, accept_snapshot
 
 
 def report(address, peer, outbound):

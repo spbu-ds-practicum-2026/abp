@@ -135,6 +135,7 @@ celerybeat.pid
 
 # Environments
 .env
+.env.obs
 .envrc
 /wallet*.key
 .venv
@@ -210,3 +211,7 @@ profile
 .DS_Store
 
 *.db
+
+# OBS frontend
+/services/obs/frontend/node_modules/
+/services/obs/frontend/dist/

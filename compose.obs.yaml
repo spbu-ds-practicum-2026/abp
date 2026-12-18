@@ -1,9 +1,9 @@
 name: pmwallet-demo
 services:
-  demonstration:
+  obs:
     build:
       context: .
-      target: demonstration
+      target: obs
     restart: unless-stopped
     environment:
       DEMO_DOMAIN: ${DEMO_DOMAIN:-obs.pmwallet.m-xim.ru}

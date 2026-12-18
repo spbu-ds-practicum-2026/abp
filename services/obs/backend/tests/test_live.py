@@ -20,13 +20,12 @@ from node.p2p.address import PeerAddress
 from node.p2p.service import P2PService
 from node.store import NodeStore
 from node.telemetry import report_nodes
+from obs.checks import LiveChecks
+from obs.live import LiveNetwork
+from obs.live_scenarios import CATALOG, LiveScenarios
+from obs.network import mining
+from obs.telemetry import Registry, Snapshot, accept_snapshot
 from shard.service import shard_server
-
-from .checks import LiveChecks
-from .live import LiveNetwork
-from .live_scenarios import CATALOG, LiveScenarios
-from .network import mining
-from .telemetry import Registry, Snapshot, accept_snapshot
 
 
 class TestLive(unittest.IsolatedAsyncioTestCase):
@@ -50,6 +49,29 @@ class TestLive(unittest.IsolatedAsyncioTestCase):
             outcome = await scenarios.retry_delivery()
         self.assertEqual(outcome["status"], "passed")
         self.assertEqual(outcome["data"]["attempts"], 2)
+
+
+    async def test_block_check_reports_chain_change_as_inconclusive(self):
+        live = LiveNetwork(Path("."))
+        store = AsyncMock()
+        store.canonical_summary.side_effect = [(b"old", 1, None), (b"new", 2, None)]
+        store.canonical_hashes_at.return_value = {}
+        store.pending_write.return_value = False
+        live.nodes = {1: (store, None)}
+        outcome = await LiveScenarios(LiveChecks(live)).validate()
+        self.assertEqual(outcome["status"], "inconclusive")
+        self.assertIn("изменилась", outcome["message"])
+
+    async def test_block_check_fails_for_stable_missing_block(self):
+        live = LiveNetwork(Path("."))
+        store = AsyncMock()
+        store.canonical_summary.return_value = (b"tip", 1, None)
+        store.canonical_hashes_at.return_value = {}
+        store.pending_write.return_value = False
+        live.nodes = {1: (store, None)}
+        outcome = await LiveScenarios(LiveChecks(live)).validate()
+        self.assertEqual(outcome["status"], "failed")
+        self.assertEqual(outcome["data"]["height"], 0)
 
     async def test_external_peer_and_two_local_nodes(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

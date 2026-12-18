@@ -8,6 +8,7 @@
 - `services/shard/` — gRPC-сервис хранения тел блоков;
 - `services/client/` — Rust-клиент;
 - `services/core/` — Python Core-сервис;
+- `services/obs/` — сервер и интерфейс панели наблюдения;
 - `docs/` — техническая документация.
 
 ## Предварительные требования
@@ -31,6 +32,8 @@ uv sync --locked --all-packages
 
 Корневой `compose.yaml` запускает ноду с P2P и отдельный шард. Нода сохраняет адреса найденных пиров в SQLite. Настройки стенда описаны в разделе [«Обмен между узлами»](services/node/README.md#обмен-между-узлами).
 
+Скопируй `.env.node.example` в `.env` и при необходимости измени настройки.
+
 ```bash
 cp .env.node.example .env
 docker compose up --build --wait
@@ -49,27 +52,35 @@ Rust-типы клиента генерируются при Cargo build
 
 ## Граф сети и тестовый перевод
 
-Для запуска панели скопируй `.env.demonstration.example` в `.env`, задай
-`DEMO_PASSWORD` и `TELEMETRY_TOKEN` разными случайными значениями, затем запусти:
+Для Docker скопируй `.env.obs.example` в `.env.obs`, задай независимые значения
+`DEMO_PASSWORD` и `TELEMETRY_TOKEN`, затем запусти:
 
 ```bash
-docker compose -f compose.demonstration.yaml up -d --build
+docker compose --env-file .env.obs -f compose.obs.yaml up -d --build
 ```
 
 Для подключения телеметрии ноды укажи в её настройках `TELEMETRY_URL` и тот же
-`TELEMETRY_TOKEN`. Если нода и панель запускаются на одной машине, настройки
-можно объединить в одном `.env` или передать отдельные файлы через `--env-file`.
+`TELEMETRY_TOKEN`. Настройки ноды и панели можно хранить в отдельных файлах.
 Для локального запуска нужны Node.js 22.12+ и Python-окружение репозитория.
 
 ```bash
-npm --prefix services/demonstration/frontend ci
-npm --prefix services/demonstration/frontend run build
-uv run python -m services.demonstration
+npm --prefix services/obs/frontend ci
+npm --prefix services/obs/frontend run build
+uv run --locked --package obs python -m obs
 ```
 
 Панель доступна на `http://127.0.0.1:8787`. При разработке интерфейса
-`npm --prefix services/demonstration/frontend run dev` запускает Vite
+`npm --prefix services/obs/frontend run dev` запускает Vite
 и перенаправляет API-запросы к запущенному Python-серверу.
+
+Код панели находится в `services/obs`: сервер и его тесты — в `backend/src/obs/` и
+`backend/tests/`, интерфейс и его тесты — в `frontend/` и `frontend/tests/`.
+Проверить их можно из корня репозитория:
+
+```bash
+uv run --locked --package obs python -m unittest discover -s services/obs/backend/tests -t .
+npm --prefix services/obs/frontend test
+```
 
 Две ноды панели соединяются между собой по локальному адресу внутри панели.
 По умолчанию они также подключаются к `node.pmwallet.m-xim.ru:6001` через
@@ -93,13 +104,12 @@ uv run python -m services.demonstration
 «Все события». gRPC-порт майнинга указан в карточке участника.
 
 В «Тестовой зоне» можно запустить сценарий, поставить его на паузу и пройти
-по шагам. В «Реальном блокчейне → Прогон тест-плана» этот же каталог работает
-автоматически. Каждый прогон поднимает отдельную цепочку PMWallet со своими
+по шагам или автоматически с регулируемой скоростью. Каждый прогон поднимает отдельную цепочку PMWallet со своими
 кошельками, настоящими подписями Ed25519, PoW, P2P и gRPC-шардами. Контролируемые
 форки и аварии ограничены этой цепочкой. На графе виден ход прогона, а в
 «Данных цепочки» — вершины всех нод, вхождения TxID, блоки на шардах и сумма UTXO.
 
-В «Реальном блокчейне → Подключённая сеть» доступны сквозной показ перевода и
+В «Реальном блокчейне» доступны сквозной показ перевода и
 десять проверок на подключённых нодах. Сквозной показ после подтверждения
 оператором отправляет перевод, ждёт его появления на второй ноде и сверяет
 общий блок на обоих шардах. Остальные проверки перевода читают заданный TxID

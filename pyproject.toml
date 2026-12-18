@@ -11,6 +11,7 @@ members = [
     "services/node",
     "services/shard",
     "services/miner",
+    "services/obs/backend",
 ]
 
 [dependency-groups]

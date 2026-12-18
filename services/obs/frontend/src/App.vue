@@ -110,12 +110,10 @@ async function request(path, method = "GET", payload) {
   return result;
 }
 
-const routeMode = () => ({ "#scenarios": "scenarios", "#automatic": "automatic" })[location.hash] || "live";
+const routeMode = () => ({ "#scenarios": "scenarios", "#automatic": "scenarios" })[location.hash] || "live";
 const mode = ref(routeMode());
 const isLab = computed(() => mode.value === "scenarios");
-const automatic = computed(() => mode.value === "automatic");
-const isPlan = computed(() => isLab.value || automatic.value);
-const primaryMode = computed(() => isLab.value ? "scenarios" : "automatic");
+const isPlan = isLab;
 const live = ref({ nodes: [], local_nodes: [], seeds: [], running: false });
 const shardDetails = ref({});
 const loadingShardIndex = ref(null);
@@ -142,26 +140,21 @@ const liveScenario = shallowRef({ status: "ready", results: [], catalog: [] });
 const reports = ref([]);
 const checks = ref({ nodes: [] });
 const guidedFrame = shallowRef({ state: {}, speed: 1, status: "ready", stepIndex: -1, totalSteps: 0, atLatest: true });
-const autoFrame = shallowRef({ state: {}, speed: 4, status: "ready", stepIndex: -1, totalSteps: 0, atLatest: true });
 const liveLog = shallowRef([]);
-const guidedLog = shallowRef([]), autoLog = shallowRef([]);
-const liveConnection = ref("connecting"), labConnection = ref("connecting"), autoConnection = ref("connecting");
+const guidedLog = shallowRef([]);
+const liveConnection = ref("connecting"), labConnection = ref("connecting");
 const liveLoaded = ref(false), lastCheck = ref(null);
 const pending = ref("");
 const notice = ref("");
-const guidedSelection = ref("1"), autoSelection = ref("all");
-const selected = computed({
-  get: () => (automatic.value ? autoSelection : guidedSelection).value,
-  set: value => { (automatic.value ? autoSelection : guidedSelection).value = value; },
-});
-const frame = computed(() => (automatic.value ? autoFrame : guidedFrame).value);
-const labLog = computed(() => (automatic.value ? autoLog : guidedLog).value);
+const selected = ref("1");
+const frame = guidedFrame;
+const labLog = guidedLog;
 const graph = ref(null);
 const detail = ref(null), dialogTarget = shallowRef("body");
 let dialogTrigger;
 const lookupMode = ref("balance"), lookupKey = ref(""), lookupAnswer = ref(null);
 const logFilter = ref("chain");
-let liveStream, labStream, autoStream, refreshTimer, notifyTimer, refreshInFlight, liveRefreshTimer;
+let liveStream, labStream, refreshTimer, notifyTimer, refreshInFlight, liveRefreshTimer;
 let sequence = 0;
 
 const stepIndex = computed(() => frame.value.stepIndex ?? (labLog.value.length - 1));
@@ -196,7 +189,7 @@ const onlineShardCount = computed(() => graphShards.value.filter(item => !item.o
 const p2pCount = computed(() => model.value.links.filter(link => link.type === "p2p").length);
 const heights = computed(() => graphNodes.value.map(item => item.data.height).filter(Number.isFinite));
 const tipHeight = computed(() => heights.value.length ? "#" + Math.max(...heights.value) : "—");
-const connection = computed(() => automatic.value ? autoConnection.value : isLab.value ? labConnection.value : liveConnection.value);
+const connection = computed(() => isLab.value ? labConnection.value : liveConnection.value);
 const busy = computed(() => frame.value.status === "running");
 const canStepBack = computed(() => isLab.value && stepIndex.value > 0);
 const canStepForward = computed(() => isLab.value && ((totalSteps.value > 0 && stepIndex.value < totalSteps.value - 1) || (busy.value && frame.value.paused)));
@@ -474,23 +467,23 @@ function receiveLive(event) {
         !model.value.items.some(item => item.id === entry.dst))) scheduleRefresh();
   }
 }
-function receivePlan(event, auto) {
+function receivePlan(event) {
   const data = JSON.parse(event.data);
-  const targetFrame = auto ? autoFrame : guidedFrame;
-  const targetLog = auto ? autoLog : guidedLog;
-  const targetConnection = auto ? autoConnection : labConnection;
+  const targetFrame = guidedFrame;
+  const targetLog = guidedLog;
+  const targetConnection = labConnection;
   const prevStep = targetFrame.value.stepIndex;
   const reconnect = targetConnection.value !== "open" || targetFrame.value.case === data.case;
   targetFrame.value = data;
-  if (data.reset && catalog[data.case]) (auto ? autoSelection : guidedSelection).value = data.case;
+  if (data.reset && catalog[data.case]) selected.value = data.case;
   const baseIndex = data.reset ? 0 : targetLog.value.length;
   const entries = data.events.map((raw, idx) => ({ ...trace(raw, true), stepIndex: baseIndex + idx }));
   targetLog.value = [...(data.reset ? [] : targetLog.value), ...entries];
-  if (!(auto ? automatic.value : isLab.value)) return;
+  if (!isLab.value) return;
   if (data.reset) graph.value?.clear();
   if (entries.length) {
     runGraph(data.reset && reconnect ? [] : entries, data.speed);
-  } else if (!auto && data.stepIndex != null && data.stepIndex !== prevStep && data.stepIndex >= 0) {
+  } else if (data.stepIndex != null && data.stepIndex !== prevStep && data.stepIndex >= 0) {
     const entry = targetLog.value[data.stepIndex];
     if (entry?.visual) runGraph([entry], Math.min(data.speed || 1, 1), { immediate: true });
   }
@@ -508,7 +501,7 @@ async function perform(action, task) {
   }
 }
 function control(action, paused = false, step = null) {
-  const params = new URLSearchParams({ mode: automatic.value ? "automatic" : "guided", paused });
+  const params = new URLSearchParams({ paused });
   if (step != null) params.set("step", String(step));
   return perform(action, () => request("/api/control/" + action + "?" + params, "POST"));
 }
@@ -629,15 +622,13 @@ onMounted(() => {
   addEventListener("hashchange", modeChanged);
   addEventListener("keydown", onKeydown);
   liveStream = connect("/api/activity", liveConnection, receiveLive);
-  labStream = connect("/api/events", labConnection, event => receivePlan(event, false));
-  autoStream = connect("/api/events?mode=automatic", autoConnection, event => receivePlan(event, true));
+  labStream = connect("/api/events", labConnection, receivePlan);
   refreshLive();
   refreshTimer = setInterval(refreshLive, 2500);
 });
 onBeforeUnmount(() => {
   liveStream?.close();
   labStream?.close();
-  autoStream?.close();
   removeEventListener("hashchange", modeChanged);
   removeEventListener("keydown", onKeydown);
   clearInterval(refreshTimer);
@@ -666,11 +657,11 @@ onBeforeUnmount(() => {
     <div>
       <h1 id="page-title">Обозреватель блокчейна</h1>
     </div>
-    <ToggleGroupRoot type="single" :model-value="primaryMode" class="mode-switch" aria-label="Режим работы" @update:model-value="selectMode">
+    <ToggleGroupRoot type="single" :model-value="mode" class="mode-switch" aria-label="Режим работы" @update:model-value="selectMode">
       <ToggleGroupItem value="scenarios">
         <ui-icon name="flask-conical"></ui-icon> Тестовая зона
       </ToggleGroupItem>
-      <ToggleGroupItem value="automatic">
+      <ToggleGroupItem value="live">
         <ui-icon name="radio"></ui-icon> Реальный блокчейн
       </ToggleGroupItem>
     </ToggleGroupRoot>
@@ -703,15 +694,10 @@ onBeforeUnmount(() => {
     <aside class="card controls" aria-labelledby="actions-title">
       <header class="card-heading">
         <div class="card-title"><h2 id="actions-title">{{ isPlan ? 'Тест-план' : 'Проверки сети' }}</h2>
-          <p>{{ isLab ? 'Пошаговое управление' : automatic ? 'Автоматический прогон PMWallet' : 'Состояние подключённых нод' }}</p>
+          <p>{{ isLab ? 'Изолированный стенд · управление по шагам' : 'Состояние подключённых нод' }}</p>
         </div>
         <span class="metric-icon purple panel-icon"><ui-icon :name="isPlan ? 'flask-conical' : 'shield-check'"></ui-icon></span>
       </header>
-      <ToggleGroupRoot v-if="!isLab" type="single" :model-value="mode" class="mode-switch network-switch"
-        aria-label="Представление блокчейна" @update:model-value="selectMode">
-        <ToggleGroupItem value="automatic">Прогон тест-плана</ToggleGroupItem>
-        <ToggleGroupItem value="live">Подключённая сеть</ToggleGroupItem>
-      </ToggleGroupRoot>
       <div v-if="isPlan" class="controls-content scenario-controls">
         <label class="field-label" for="case">Сценарий</label>
         <select id="case" v-model="selected" :disabled="busy || Boolean(pending)">
@@ -727,7 +713,7 @@ onBeforeUnmount(() => {
         <p class="scenario-description">{{ catalog[selected][1] }}</p>
         <div class="run-status" :class="scenarioStatus" role="status"><i></i>{{ scenarioLabel }}</div>
         <div class="toolbar run-controls">
-          <button v-if="!automatic || !busy" type="button" class="button primary grow" :disabled="Boolean(pending) || connection !== 'open'" @click="control(busy ? (frame.paused ? 'resume' : 'pause') : selected)">
+          <button type="button" class="button primary grow" :disabled="Boolean(pending) || connection !== 'open'" @click="control(busy ? (frame.paused ? 'resume' : 'pause') : selected)">
             <ui-icon :name="busy && !frame.paused ? 'pause' : 'play'"></ui-icon>
             {{ busy ? (frame.paused ? 'Продолжить' : 'Пауза') : 'Запустить сценарий' }}
           </button>
@@ -777,7 +763,7 @@ onBeforeUnmount(() => {
           </div>
           <button type="button" class="text-button" @click="inspectAudit">Открыть данные всех нод</button>
         </section>
-        <p v-if="automatic" class="muted small plan-note">Прогон использует отдельный genesis и собственные ноды, майнеры и шарды.</p>
+        <p class="muted small plan-note">Сценарии выполняются в изолированной сети с отдельными кошельками и цепочкой.</p>
       </div>
       <div v-else class="controls-content">
         <div class="local-nodes-section">
