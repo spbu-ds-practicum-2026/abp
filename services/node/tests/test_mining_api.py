@@ -63,7 +63,8 @@ class MiningApiTest(unittest.IsolatedAsyncioTestCase):
     async def test_real_miner_mines_through_rpc(self) -> None:
         known_tip = (await self.store.get_tip_header()).block_hash
         watcher = asyncio.ensure_future(self.stub.wait_for_tip(WaitForTipRequest(known_tip)))
-        accepted = await MinerRunner(MinerConfig(ADDRESS)).mine_once(self.stub)
+        with self.assertNoLogs("grpclib.server", level="INFO"):
+            accepted = await MinerRunner(MinerConfig(ADDRESS)).mine_once(self.stub)
         self.assertTrue(accepted)
         tip = await self.store.get_tip_header()
         self.assertEqual(tip.height, 1)

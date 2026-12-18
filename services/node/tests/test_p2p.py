@@ -29,6 +29,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
         with patch.dict(
             os.environ,
             {
+                "NODE_NAME": "  seed-1  ",
                 "P2P_PORT": "7000",
                 "P2P_ADVERTISE": "NODE.example.com",
                 "P2P_SEEDS": "node.example.com:7000, bootstrap, [2001:0DB8::1]:7200, bootstrap:7000",
@@ -38,6 +39,8 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             clear=True,
         ):
             config = load_config()
+        self.assertEqual(config.node_name, "seed-1")
+        self.assertTrue(config.p2p_enabled)
         self.assertEqual(config.advertised_peer, PeerAddress("node.example.com", 7000))
         self.assertEqual(
             config.seed_peers, {PeerAddress("bootstrap", 7000), PeerAddress("2001:db8::1", 7200)}
@@ -47,6 +50,32 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(config.p2p_interval, 0.5)
         self.assertEqual(config.p2p_mempool_interval, 12)
 
+    def test_p2p_advertise_is_optional_and_seeds_enable_outbound_p2p(self):
+        with patch.dict(os.environ, {"P2P_PORT": "6001"}, clear=True):
+            listening = load_config()
+        self.assertTrue(listening.p2p_enabled)
+        self.assertEqual(listening.p2p_port, 6001)
+        self.assertIsNone(listening.advertised_peer)
+
+        with patch.dict(os.environ, {"P2P_SEEDS": "seed.example.com:6001"}, clear=True):
+            outbound = load_config()
+        self.assertTrue(outbound.p2p_enabled)
+        self.assertEqual(outbound.p2p_port, 0)
+        self.assertIsNone(outbound.advertised_peer)
+        self.assertEqual(outbound.seed_peers, {PeerAddress("seed.example.com", 6001)})
+
+        with (
+            patch.dict(os.environ, {"P2P_ADVERTISE": "node.example.com:6001"}, clear=True),
+            self.assertRaises(DatureConfigError),
+        ):
+            load_config()
+
+        with (
+            patch.dict(os.environ, {"P2P_SEEDS": "seed.example.com"}, clear=True),
+            self.assertRaises(DatureConfigError),
+        ):
+            load_config()
+
     def test_dature_rejects_invalid_settings(self):
         env = {"P2P_PORT": "6001", "P2P_ADVERTISE": "node"}
         for key, value in (
@@ -55,7 +84,6 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             ("MINING_PORT", "-1"),
             ("LOCAL_SHARD_PORT", "-1"),
             ("P2P_PORT", "65536"),
-            ("P2P_ADVERTISE", ""),
             ("P2P_ADVERTISE", ":6001"),
             ("P2P_ADVERTISE", "node:0"),
             ("P2P_ADVERTISE", "[invalid-ipv6]"),
@@ -81,6 +109,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
     def test_p2p_is_disabled_by_default(self):
         with patch.dict(os.environ, {}, clear=True):
             config = load_config()
+        self.assertFalse(config.p2p_enabled)
         self.assertEqual(config.p2p_port, 0)
         self.assertIsNone(config.advertised_peer)
 
@@ -94,7 +123,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
         genesis.write_text(json.dumps({hashlib.sha256(self.public).hexdigest(): 100}))
         self.genesis = str(genesis)
 
-    async def node(self, name, genesis=None):
+    async def node(self, name, genesis=None, *, outbound_only=False, node_name=""):
         shard = f"unix:{self.root / (name + '.sock')}"
         allocation = self.root / (name + ".json")
         allocation.write_text(
@@ -107,13 +136,23 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             local_shard_port=0,
             genesis_file=genesis or self.genesis,
             genesis_difficulty_bits=0,
+            node_name=node_name,
         )
         container = await self.enterAsyncContext(make_async_container(NodeProvider(cfg)))
         store = await container.get(NodeStore)
-        peer = P2PService(store, "127.0.0.1", 0, None, interval=0.05)
+        peer = P2PService(
+            store,
+            "127.0.0.1",
+            None if outbound_only else 0,
+            None,
+            node_id=store.node_id,
+            node_name=cfg.node_name,
+            interval=0.05,
+        )
         await peer.start()
         self.addAsyncCleanup(peer.close)
-        peer.advertised_peer = PeerAddress("127.0.0.1", peer.server.sockets[0].getsockname()[1])
+        if not outbound_only:
+            peer.advertised_peer = PeerAddress("127.0.0.1", peer.server.sockets[0].getsockname()[1])
         return store, peer
 
     async def until(self, condition):
@@ -163,6 +202,27 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn(discovered, restarted.peers)
         self.assertIn(discovered, await store.get_known_peers())
+
+    async def test_node_id_is_persisted_across_restarts(self):
+        shard = f"unix:{self.root / 'id.sock'}"
+        allocation = self.root / "id.json"
+        allocation.write_text(
+            json.dumps({"range_size": 4, "segment_size": 2, "shard_endpoints": [shard]})
+        )
+        await self.enterAsyncContext(shard_server(self.root / "id-shard.db", shard))
+        cfg = NodeConfig(
+            database_path=str(self.root / "id.db"),
+            allocation_file=str(allocation),
+            local_shard_port=0,
+            genesis_file=self.genesis,
+            genesis_difficulty_bits=0,
+        )
+        async with make_async_container(NodeProvider(cfg)) as first:
+            first_id = (await first.get(NodeStore)).node_id
+        async with make_async_container(NodeProvider(cfg)) as second:
+            second_id = (await second.get(NodeStore)).node_id
+        self.assertIsNotNone(first_id)
+        self.assertEqual(first_id, second_id)
 
     async def test_concurrent_discovery_respects_peer_limit(self):
         store, peer = await self.node("limited")
@@ -256,13 +316,12 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
 
         async def synced():
             return all(
-                other.advertised_peer in peer.sessions
-                and not peer.sessions[other.advertised_peer]._sync_pending
+                other.node_id in peer.sessions and not peer.sessions[other.node_id]._sync_pending
                 for peer, other in ((pa, pb), (pb, pa))
             )
 
         await self.until(synced)
-        return pa.sessions[pb.advertised_peer]
+        return pa.sessions[pb.node_id]
 
     @staticmethod
     def without_discovery(respond):
@@ -328,19 +387,26 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             await store.submit_transaction(tx)
         return tx
 
-    async def test_outbound_only_peer_exchanges_data_without_publishing_local_seeds(self):
-        a, pa = await self.node("public")
-        b, pb = await self.node("private")
-        pb.advertised_peer = PeerAddress("node-1.invalid", 6101)
+    async def test_outbound_only_peer_exchanges_data_without_advertise(self):
+        a, pa = await self.node("public", node_name="seed")
+        b, pb = await self.node("private-1", outbound_only=True, node_name="laptop")
+        c, pc = await self.node("private-2", outbound_only=True, node_name="laptop")
+        self.assertIsNone(pb.server)
+        self.assertIsNone(pb.advertised_peer)
         await self.connect_stream(pa, pb)
-        self.assertNotIn(pb.advertised_peer, pa.peers)
-        self.assertNotIn(pb.advertised_peer, await a.get_known_peers())
+        await self.connect_stream(pa, pc)
+        self.assertEqual(pa.peers, set())
+        self.assertEqual(await a.get_known_peers(), ())
         self.assertEqual(await pb._respond({"type": "peers"}), {"peers": []})
+        self.assertEqual(pa.sessions[pb.node_id].peer_name, "laptop")
+        self.assertEqual(pa.sessions[pc.node_id].peer_name, "laptop")
+        self.assertNotEqual(pb.node_id, pc.node_id)
+
         block = Miner().build_next_block(await b.get_tip_block(), (), "ab" * 32)
         await b.submit_mined_block(block)
 
         async def first():
-            return (await a.get_tip_header()).height == 1
+            return (await a.get_tip_header()).height == 1 and (await c.get_tip_header()).height == 1
 
         await self.until(first)
         child = Miner().build_next_block(block, (), "ab" * 32)
@@ -348,7 +414,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
 
         async def second():
             return (await b.get_tip_header()).height == 2 and pb.sessions[
-                pa.advertised_peer
+                pa.node_id
             ].remote_tip == child.block_hash.hex()
 
         await self.until(second)
@@ -362,7 +428,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             await self.connect_stream(pb, pc)
 
             async def connected():
-                return pc.advertised_peer in pa.sessions and pa.advertised_peer in pc.sessions
+                return pc.node_id in pa.sessions and pa.node_id in pc.sessions
 
             await self.until(connected)
             self.assertIn(pc.advertised_peer, await pa.store.get_known_peers())
@@ -391,21 +457,34 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([m["type"] for m in messages], ["MempoolInv", "GetTxs", "Txs"])
             self.assertEqual(messages[0]["ids"], [tx.tx_id])
             self.assertEqual(messages[1]["id"], tx.tx_id)
-            self.assertIs(session, pa.sessions[pb.advertised_peer])
+            self.assertIs(session, pa.sessions[pb.node_id])
 
     async def test_legacy_stream_keeps_polling(self):
         a, pa = await self.node("legacy")
         b, pb = await self.node("current")
 
         async def legacy(writer, msg):
-            await send(writer, {k: v for k, v in msg.items() if k != "mempool_interval"})
+            await send(
+                writer, {k: v for k, v in msg.items() if k not in ("mempool_interval", "node_id")}
+            )
 
         with patch("node.p2p.service.send", side_effect=legacy):
-            session = await self.connect_stream(pa, pb)
+            pb.peers.add(pa.advertised_peer)
+
+            async def synced():
+                return (
+                    str(pb.advertised_peer) in pa.sessions
+                    and not pa.sessions[str(pb.advertised_peer)]._sync_pending
+                    and str(pa.advertised_peer) in pb.sessions
+                    and not pb.sessions[str(pa.advertised_peer)]._sync_pending
+                )
+
+            await self.until(synced)
+            session = pa.sessions[str(pb.advertised_peer)]
             self.assertIsNone(session.remote_interval)
             tx = await self.missed_transaction(a)
             await self.until(lambda: b.pending_transaction(tx.tx_id))
-            self.assertIs(session, pa.sessions[pb.advertised_peer])
+            self.assertIs(session, pa.sessions[str(pb.advertised_peer)])
 
     async def test_initial_sync_pulls_preexisting_transaction(self):
         a, pa = await self.node("sender")
@@ -418,7 +497,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
         a, pa = await self.node("n3")
         b, pb = await self.node("n1")
         await self.connect_stream(pa, pb)
-        session = pb.sessions[pa.advertised_peer]
+        session = pb.sessions[pa.node_id]
         tx = await self.missed_transaction(a)
         with patch.object(pa, "_respond", wraps=pa._respond) as respond:
             session.request_mempool()
@@ -447,7 +526,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await b.pending_transaction(tx.tx_id))
             await self.until(lambda: b.pending_transaction(tx.tx_id))
             self.assertIn("GetMempool", [call.args[0]["type"] for call in respond.await_args_list])
-            self.assertIs(session, pa.sessions[pb.advertised_peer])
+            self.assertIs(session, pa.sessions[pb.node_id])
 
     async def test_heartbeat_catches_missed_push_without_reconnecting(self):
         a, pa = await self.node("sender")
@@ -461,11 +540,11 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             return (await b.get_tip_header()).block_hash == block.block_hash
 
         await self.until(arrived)
-        self.assertIs(pa.sessions[pb.advertised_peer], session)
+        self.assertIs(pa.sessions[pb.node_id], session)
         session.writer.close()
 
         async def reconnected():
-            current = pa.sessions.get(pb.advertised_peer)
+            current = pa.sessions.get(pb.node_id)
             return current and current is not session
 
         await self.until(reconnected)
@@ -506,7 +585,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
         _, pa = await self.node("a")
         _, pb = await self.node("b")
         session = await self.connect_stream(pa, pb)
-        opposite = pb.sessions[pa.advertised_peer]
+        opposite = pb.sessions[pa.node_id]
         dropped = asyncio.Event()
 
         async def skip_ack(writer, message):
@@ -516,7 +595,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             await send(writer, message)
 
         async def changed():
-            return pa.sessions.get(pb.advertised_peer) is not session
+            return pa.sessions.get(pb.node_id) is not session
 
         with (
             patch("node.p2p.session.IO_TIMEOUT", 0.5),
@@ -525,7 +604,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(dropped.wait(), 2)
             await self.until(changed)
         await self.connect_stream(pa, pb)
-        self.assertIsNot(session, pa.sessions[pb.advertised_peer])
+        self.assertIsNot(session, pa.sessions[pb.node_id])
 
     async def test_wrong_parent_does_not_publish_child(self):
         a, pa = await self.node("parent")
@@ -549,9 +628,93 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(requested.wait(), 3)
 
             async def disconnected():
-                return pa.sessions.get(pb.advertised_peer) is not session
+                return pa.sessions.get(pb.node_id) is not session
 
             await self.until(disconnected)
         self.assertEqual((await b.get_tip_header()).height, 0)
         self.assertFalse(await b.has_block(second.block_hash))
         self.assertFalse(await b.has_block(wrong.block_hash))
+
+    async def test_batch_block_sync_fetches_many_blocks_in_batches(self):
+        a, pa = await self.node("batch_src")
+        b, pb = await self.node("batch_dst")
+        miner = Miner()
+        tip = await a.get_tip_block()
+        for _ in range(70):
+            tip = miner.build_next_block(tip, (), "aa" * 32)
+            self.assertTrue(await a.submit_mined_block(tip))
+
+        requests = []
+        original = pa._respond
+
+        async def trace(request):
+            requests.append(request["type"])
+            return await original(request)
+
+        with patch.object(pa, "_respond", side_effect=trace):
+            await self.connect_stream(pa, pb)
+            self.assertEqual((await b.get_tip_header()).block_hash, tip.block_hash)
+            self.assertEqual((await b.get_tip_header()).height, 70)
+        self.assertGreaterEqual(requests.count("blocks"), 2)
+        self.assertEqual(requests.count("block"), 0)
+
+    async def test_legacy_peer_without_batch_blocks_falls_back_to_single_block(self):
+        a, pa = await self.node("legacy_src")
+        b, pb = await self.node("legacy_dst")
+        miner = Miner()
+        tip = await a.get_tip_block()
+        for _ in range(3):
+            tip = miner.build_next_block(tip, (), "aa" * 32)
+            self.assertTrue(await a.submit_mined_block(tip))
+
+        async def strip_batch(writer, msg):
+            await send(writer, {k: v for k, v in msg.items() if k != "batch_blocks"})
+
+        requests = []
+        original = pa._respond
+
+        async def trace(request):
+            requests.append(request["type"])
+            return await original(request)
+
+        with (
+            patch("node.p2p.service.send", side_effect=strip_batch),
+            patch.object(pa, "_respond", side_effect=trace),
+        ):
+            await self.connect_stream(pa, pb)
+            self.assertEqual((await b.get_tip_header()).height, 3)
+        self.assertEqual(requests.count("block"), 3)
+        self.assertEqual(requests.count("blocks"), 0)
+
+    async def test_chain_blocks_and_shard_details_expose_forks_and_metadata(self):
+        a, _ = await self.node("fork_inspect")
+        miner = Miner()
+        genesis = await a.get_tip_block()
+        b1 = miner.build_next_block(genesis, (), "aa" * 32)
+        b2 = miner.build_next_block(b1, (), "aa" * 32)
+        fork1 = miner.build_next_block(genesis, (), "bb" * 32)
+        self.assertTrue(await a.submit_mined_block(b1))
+        self.assertTrue(await a.submit_mined_block(b2))
+        self.assertFalse(await a.accept_peer_block(fork1))
+
+        blocks = await a.chain_blocks(limit=10)
+        by_hash = {item["hash"]: item for item in blocks}
+        self.assertIn(b2.block_hash.hex(), by_hash)
+        self.assertIn(fork1.block_hash.hex(), by_hash)
+        self.assertTrue(by_hash[b2.block_hash.hex()]["main"])
+        self.assertFalse(by_hash[fork1.block_hash.hex()]["main"])
+        self.assertEqual(by_hash[fork1.block_hash.hex()]["prev_hash"], genesis.block_hash.hex())
+
+        details = await a.shard_details(block_limit=10)
+        self.assertEqual(details["policy"]["range_size"], 4)
+        self.assertEqual(details["policy"]["segment_size"], 2)
+        self.assertEqual(len(details["shards"]), 1)
+        shard = details["shards"][0]
+        self.assertTrue(shard["online"])
+        self.assertEqual(shard["blocks"], 4)
+        self.assertEqual(shard["canonical_blocks"], 3)
+        self.assertEqual(shard["fork_blocks"], 1)
+        self.assertEqual(shard["min_height"], 0)
+        self.assertEqual(shard["max_height"], 2)
+        self.assertGreater(shard["sample_bytes"], 0)
+        self.assertTrue(any(not item["main"] for item in shard["recent_blocks"]))
