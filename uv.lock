@@ -1082,6 +1082,7 @@ version = "0.1.0"
 source = { editable = "services/shard" }
 dependencies = [
     { name = "aiosqlite" },
+    { name = "dature", extra = ["toml"] },
     { name = "grpcio" },
     { name = "protobuf" },
     { name = "sqlalchemy", extra = ["asyncio"] },
@@ -1090,6 +1091,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.21.0" },
+    { name = "dature", extras = ["toml"], specifier = ">=1.6.4" },
     { name = "grpcio", specifier = ">=1.85.3" },
     { name = "protobuf", specifier = ">=7.35.1,<8" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.37" },
