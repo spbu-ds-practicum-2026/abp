@@ -239,3 +239,20 @@ class TransactionsTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "Настройки genesis расходятся"):
             async with self._node(replace(self.config, genesis_file=str(different))):
                 self.fail("Открылась база с другим genesis")
+
+    async def test_get_chain_addresses_aggregates_canonical_utxos(self) -> None:
+        async with self._node(self.config) as (store, stub):
+            self.assertEqual(await store.get_chain_addresses(), {self.sender: 100})
+            payment = await self._prepare(stub, 40)
+            block1 = self._block(await store.get_tip_header(), payment)
+            await store.append_validated_block(block1)
+            self.assertEqual(
+                await store.get_chain_addresses(),
+                {self.sender: 60, self.recipient: 40, "cd" * 32: 50},
+            )
+            block2 = self._block(block1.header)
+            await store.append_validated_block(block2)
+            self.assertEqual(
+                await store.get_chain_addresses(),
+                {self.sender: 60, self.recipient: 40, "cd" * 32: 100},
+            )
