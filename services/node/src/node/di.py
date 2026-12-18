@@ -37,10 +37,13 @@ class NodeProvider(Provider):
             )
 
     @provide(scope=Scope.APP)
-    async def store(self, block_storage: BlockStorage) -> NodeStore:
+    async def store(self, block_storage: BlockStorage) -> AsyncIterator[NodeStore]:
         store = NodeStore(block_storage)
         await store.initialize(self._config.genesis_difficulty_bits, self._config.genesis_file)
-        return store
+        try:
+            yield store
+        finally:
+            await store.close()
 
     @provide(scope=Scope.APP)
     async def p2p_service(self, store: NodeStore) -> AsyncIterator[P2PService]:

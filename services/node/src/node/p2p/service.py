@@ -1,32 +1,33 @@
 import asyncio
 import json
-import struct
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from contextlib import suppress
 from typing import TypedDict, TypeGuard
 
+import grpc
 import structlog
 from core.block import Block
 from core.errors import InvalidAddressError
 from core.transaction import Transaction
 
 from node.p2p.address import MAX_PEERS, PeerAddress
+from node.p2p.session import (
+    IO_TIMEOUT,
+    MAX_FRAME,
+    Link,
+    Message,
+    ProtocolError,
+    Session,
+    receive,
+    send,
+)
 from node.store import NodeStore, TransactionStatus
 
 log = structlog.get_logger("node.p2p")
-MAX_FRAME = 8 * 1024 * 1024
-IO_TIMEOUT = 10
 PROTOCOL_VERSION = 1
 INVENTORY_PAGE_SIZE = 1024
 MAX_LOCATOR_HEIGHTS = 64
 MAX_SQLITE_INTEGER = (1 << 63) - 1
-FRAME_HEADER = struct.Struct("!I")
-
-type Message = dict[str, object]
-
-
-class ProtocolError(ValueError):
-    pass
 
 
 class HelloMessage(TypedDict):
@@ -40,29 +41,6 @@ class HelloMessage(TypedDict):
 
 def _is_index(value: object) -> TypeGuard[int]:
     return type(value) is int and 0 <= value <= MAX_SQLITE_INTEGER
-
-
-async def send(writer: asyncio.StreamWriter, message: Mapping[str, object]) -> None:
-    data = json.dumps(message, separators=(",", ":"), allow_nan=False).encode()
-    if len(data) > MAX_FRAME:
-        raise ProtocolError("P2P frame too large")
-    writer.write(FRAME_HEADER.pack(len(data)) + data)
-    await asyncio.wait_for(writer.drain(), IO_TIMEOUT)
-
-
-async def receive(reader: asyncio.StreamReader) -> Message:
-    header = await asyncio.wait_for(reader.readexactly(FRAME_HEADER.size), IO_TIMEOUT)
-    (size,) = FRAME_HEADER.unpack(header)
-    if not 0 < size <= MAX_FRAME:
-        raise ProtocolError("Invalid P2P frame size")
-    payload = await asyncio.wait_for(reader.readexactly(size), IO_TIMEOUT)
-    try:
-        value = json.loads(payload)
-    except (ValueError, RecursionError) as error:
-        raise ProtocolError("Invalid P2P JSON payload") from error
-    if not isinstance(value, dict):
-        raise ProtocolError("Invalid P2P message")
-    return value
 
 
 async def _close_writer(writer: asyncio.StreamWriter) -> None:
@@ -96,6 +74,8 @@ class P2PService:
         self._sync_task: asyncio.Task[None] | None = None
         self._connections: set[asyncio.Task[None]] = set()
         self._peer_lock = asyncio.Lock()
+        self._outgoing: dict[PeerAddress, asyncio.Task[None]] = {}
+        self.sessions: dict[PeerAddress, Session] = {}
 
     async def start(self) -> None:
         if self.server is not None:
@@ -123,7 +103,7 @@ class P2PService:
         # A peer may stop reading while a response is still buffered.
         server.abort_clients()
 
-        tasks = self._connections.copy()
+        tasks = self._connections.union(self._outgoing.values())
         if self._sync_task is not None:
             tasks.add(self._sync_task)
         for task in tasks:
@@ -131,6 +111,7 @@ class P2PService:
         await asyncio.gather(*tasks, return_exceptions=True)
         await server.wait_closed()
         self._sync_task = None
+        self._outgoing.clear()
         self.server = None
 
     async def _remember(self, address: object) -> None:
@@ -184,14 +165,23 @@ class P2PService:
         try:
             hello = await receive(reader)
             local = await self._hello()
-            await self._check_peer_hello(hello, local["genesis"])
+            height = await self._check_peer_hello(hello, local["genesis"])
+            if (
+                hello.get("stream") is True
+                and isinstance(hello.get("address"), str)
+                and hello["address"]
+            ):
+                peer = PeerAddress.parse(hello["address"], self.port)
+                await send(writer, {**local, "stream": True})
+                await self._session(reader, writer, peer, height, outgoing=False)
+                return
             await send(writer, local)
             while True:
                 request = await receive(reader)
                 await send(writer, await self._respond(request))
         except EOFError, OSError:
             pass
-        except ProtocolError as error:
+        except (ValueError, grpc.aio.AioRpcError) as error:
             log.debug("Invalid peer request", error=str(error))
         except Exception:
             log.exception("Could not serve peer")
@@ -212,6 +202,16 @@ class P2PService:
                     raise ProtocolError("Invalid locator")
                 hashes = await self.store.canonical_hashes_at(heights)
                 return {"hashes": {str(height): digest.hex() for height, digest in hashes.items()}}
+            case "get_blocks":
+                key = request.get("hash")
+                if (
+                    not isinstance(key, str)
+                    or len(key) != 64
+                    or any(c not in "0123456789abcdef" for c in key)
+                ):
+                    raise ProtocolError("Invalid parent hash")
+                parent = await self.store.read_block(bytes.fromhex(key))
+                return {"block": None if parent is None else json.loads(parent.to_bytes())}
             case "block":
                 height = request.get("height")
                 if not _is_index(height) or height == 0:
@@ -240,14 +240,41 @@ class P2PService:
 
     async def _run(self) -> None:
         while True:
-            peers = list(self.peers)
-            results = await asyncio.gather(
-                *(self._sync(peer) for peer in peers), return_exceptions=True
-            )
-            for peer, result in zip(peers, results, strict=True):
-                if isinstance(result, Exception):
-                    log.warning("Peer synchronization error", peer=str(peer), error=str(result))
+            for peer in self.peers:
+                if peer in self.sessions or peer in self._outgoing:
+                    continue
+                task = asyncio.create_task(self._sync(peer))
+                self._outgoing[peer] = task
+                task.add_done_callback(lambda _, p=peer: self._outgoing.pop(p, None))
             await asyncio.sleep(self.interval)
+
+    async def _session(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        peer: PeerAddress,
+        height: int,
+        *,
+        outgoing: bool,
+    ) -> None:
+        if peer == self.advertised_peer:
+            return
+        previous = self.sessions.get(peer)
+        if previous:
+            # Simultaneous dials must pick the same TCP connection at both ends.
+            prefer_outgoing = str(self.advertised_peer) < str(peer)
+            if previous.outgoing == outgoing or outgoing != prefer_outgoing:
+                return
+            previous.writer.close()
+        session = Session(reader, writer, self, outgoing)
+        self.sessions[peer] = session
+        log.info("P2P stream connected", peer=str(peer), outgoing=outgoing)
+        try:
+            await session.run(height)
+        finally:
+            if self.sessions.get(peer) is session:
+                del self.sessions[peer]
+                log.info("P2P stream disconnected", peer=str(peer))
 
     async def _sync(self, peer: PeerAddress) -> None:
         try:
@@ -256,34 +283,62 @@ class P2PService:
             )
             try:
                 local = await self._hello()
-                await send(writer, local)
-                remote_height = await self._check_peer_hello(
-                    await receive(reader), local["genesis"]
-                )
-
-                await send(writer, {"type": "peers"})
-                peers = (await receive(reader)).get("peers", [])
-                if isinstance(peers, list):
-                    for address in peers[:MAX_PEERS]:
-                        await self._remember(address)
-
-                if remote_height > local["height"]:
-                    await self._sync_blocks(reader, writer, local["height"], remote_height)
-                await self._sync_transactions(reader, writer)
+                await send(writer, {**local, "stream": bool(local["address"])})
+                hello = await receive(reader)
+                height = await self._check_peer_hello(hello, local["genesis"])
+                if hello.get("stream") is True and local["address"]:
+                    await self._session(reader, writer, peer, height, outgoing=True)
+                else:
+                    await self.synchronize(Link(reader, writer), height)
             finally:
                 await _close_writer(writer)
-        except (EOFError, OSError, ValueError, RecursionError) as error:
+        except (EOFError, OSError, ValueError, RecursionError, grpc.aio.AioRpcError) as error:
             log.debug("Peer synchronization failed", peer=str(peer), error=str(error))
+        except Exception:
+            log.exception("Peer synchronization error", peer=str(peer))
 
-    async def _sync_blocks(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, tip: int, remote_tip: int
-    ) -> None:
+    async def synchronize(self, link: Link, height: int) -> None:
+        peers = (await link.request({"type": "peers"})).get("peers", [])
+        if isinstance(peers, list):
+            for address in peers[:MAX_PEERS]:
+                await self._remember(address)
+        _, local, _ = await self.store.canonical_summary()
+        if height > local:
+            await self._sync_blocks(link, local, height)
+        await self._sync_transactions(link)
+
+    async def _accept_block(self, link: Link, block: Block) -> None:
+        link.seen(block)
+        if await self.store.has_block(block.block_hash):
+            return
+        # Resolve the exact branch, even if its parent is not canonical at the sender.
+        pending = [block]
+        size = len(block.to_bytes())
+        while not await self.store.has_block(bytes.fromhex(block.header.prev_hash)):
+            if block.header.height <= 1 or len(pending) >= 64:
+                raise ProtocolError("Missing or too distant ancestor")
+            key = block.header.prev_hash
+            log.info("Requesting missing parent", parent=key, child=block.block_hash.hex())
+            reply = await link.request({"type": "get_blocks", "hash": key})
+            payload = json.dumps(reply.get("block")).encode()
+            size += len(payload)
+            if size > 2 * MAX_FRAME:
+                raise ProtocolError("Ancestor backlog exceeded")
+            parent = Block.from_bytes(payload)
+            if parent.block_hash.hex() != key or parent.header.height + 1 != block.header.height:
+                raise ProtocolError("Wrong ancestor")
+            link.seen(parent)
+            pending.append(parent)
+            block = parent
+        for candidate in reversed(pending):
+            await self.store.accept_peer_block(candidate)
+
+    async def _sync_blocks(self, link: Link, tip: int, remote_tip: int) -> None:
         # Sample heights at exponentially increasing distances and always include genesis.
         samples = min(MAX_LOCATOR_HEIGHTS - 1, tip.bit_length())
         heights = [tip + 1 - (1 << bit) for bit in range(samples)] + [0]
         local_hashes = await self.store.canonical_hashes_at(heights)
-        await send(writer, {"type": "hashes", "heights": heights})
-        remote_hashes = (await receive(reader)).get("hashes")
+        remote_hashes = (await link.request({"type": "hashes", "heights": heights})).get("hashes")
         if not isinstance(remote_hashes, dict):
             raise ProtocolError("Invalid locator response")
 
@@ -300,25 +355,21 @@ class P2PService:
             raise ProtocolError("No common block in locator response")
 
         for height in range(common_height + 1, remote_tip + 1):
-            await send(writer, {"type": "block", "height": height})
-            data = (await receive(reader)).get("block")
+            data = (await link.request({"type": "block", "height": height})).get("block")
             block = Block.from_bytes(json.dumps(data).encode())
             if block.header.height != height:
                 raise ProtocolError("Unexpected block height")
-            await self.store.accept_peer_block(block)
+            await self._accept_block(link, block)
 
-    async def _sync_transactions(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
+    async def _sync_transactions(self, link: Link) -> None:
         offset = 0
         while True:
-            await send(writer, {"type": "inventory", "offset": offset})
-            ids = (await receive(reader)).get("ids")
+            ids = (await link.request({"type": "inventory", "offset": offset})).get("ids")
             if not isinstance(ids, list) or len(ids) > INVENTORY_PAGE_SIZE:
                 raise ProtocolError("Invalid inventory")
             for tx_id in ids:
                 if isinstance(tx_id, str):
-                    await self._sync_transaction(reader, writer, tx_id)
+                    await self._fetch_transaction(link, tx_id)
             if len(ids) < INVENTORY_PAGE_SIZE:
                 return
             offset += len(ids)
@@ -326,6 +377,9 @@ class P2PService:
     async def _sync_transaction(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, tx_id: str
     ) -> None:
+        await self._fetch_transaction(Link(reader, writer), tx_id)
+
+    async def _fetch_transaction(self, link: Link, tx_id: str) -> None:
         if len(tx_id) != 64:
             return
         try:
@@ -339,8 +393,7 @@ class P2PService:
         ):
             return
 
-        await send(writer, {"type": "transaction", "id": tx_id})
-        response = await receive(reader)
+        response = await link.request({"type": "transaction", "id": tx_id})
         if "transaction" not in response:
             raise ProtocolError("Invalid transaction response")
         data = response["transaction"]
@@ -349,5 +402,6 @@ class P2PService:
         tx = Transaction.from_dict(data)
         if tx.tx_id != tx_id:
             raise ProtocolError("Incorrect transaction id")
+        link.seen(tx)
         with suppress(ValueError):
             await self.store.submit_transaction(tx)
