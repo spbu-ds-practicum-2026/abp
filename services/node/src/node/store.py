@@ -13,7 +13,7 @@ from core.blockchain import Blockchain, ChainState
 from core.errors import InsufficientFundsError, InvalidAddressError, InvalidTransactionError
 from core.signatures import verify_ed25519
 from core.transaction import Transaction, TxInput, TxOutput, UTXOSet
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -27,7 +27,7 @@ from node.storage.canonical import (
     load_utxos,
     utxos,
 )
-from node.storage.mempool import Mempool, rejected_transactions
+from node.storage.mempool import Mempool, mempool, rejected_transactions
 from node.storage.peers import known_peers
 
 MAX_UINT64 = (1 << 64) - 1
@@ -271,6 +271,10 @@ class NodeStore:
             ):
                 return TransactionStatus.REJECTED, 0
             return TransactionStatus.NOT_FOUND, 0
+
+    async def pending_count(self) -> int:
+        async with self._transaction() as db:
+            return (await db.execute(select(func.count()).select_from(mempool))).scalar_one()
 
     async def pending_transactions(self) -> tuple[Transaction, ...]:
         async with self._transaction() as db:

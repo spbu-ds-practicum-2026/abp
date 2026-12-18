@@ -33,6 +33,9 @@ services:
         condition: service_healthy
     environment:
       PMWALLET_CONFIG_FILE: /etc/pmwallet/node.toml
+      TELEMETRY_URL: ${TELEMETRY_URL:-}
+      TELEMETRY_ID: ${TELEMETRY_ID:-}
+      TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:-}
       P2P_PORT: *p2p-port
       P2P_ADVERTISE: ${P2P_ADVERTISE-node}
       P2P_SEEDS: ${P2P_SEEDS:-}
