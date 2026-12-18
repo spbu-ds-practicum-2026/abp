@@ -2,24 +2,26 @@ import asyncio
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from enum import StrEnum, auto
 from pathlib import Path
 
+import grpc
+import structlog
 from adaptix import Retort, validator
 from core.block import MAX_BLOCK_TRANSACTIONS, Block, BlockHeader, GenesisBlock
 from core.blockchain import Blockchain, ChainState
 from core.errors import InsufficientFundsError, InvalidAddressError, InvalidTransactionError
 from core.signatures import verify_ed25519
 from core.transaction import Transaction, TxInput, TxOutput, UTXOSet
-from sqlalchemy import func, select
+from sqlalchemy import func, literal_column, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from node.mining_limits import MAX_MEMPOOL_TRANSACTION_BYTES
 from node.p2p.address import PeerAddress
-from node.storage.blocks import BlockStorage
+from node.storage.blocks import BlockStorage, block_index, pending_blocks
 from node.storage.canonical import (
     canonical_blocks,
     canonical_transactions,
@@ -30,6 +32,7 @@ from node.storage.canonical import (
 from node.storage.mempool import Mempool, mempool, rejected_transactions
 from node.storage.peers import known_peers
 
+log = structlog.get_logger("node.store")
 MAX_UINT64 = (1 << 64) - 1
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _genesis_retort = Retort(
@@ -42,6 +45,10 @@ _genesis_retort = Retort(
         validator(int, lambda amount: 1 <= amount <= MAX_UINT64, "Expected a positive uint64"),
     ],
 )
+
+
+def _transient(error: grpc.aio.AioRpcError) -> bool:
+    return error.code() in {grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED}
 
 
 class TransactionStatus(StrEnum):
@@ -69,6 +76,98 @@ class NodeStore:
     def __init__(self, blocks: BlockStorage) -> None:
         self._blocks = blocks
         self._tip_condition = asyncio.Condition()
+        self._commit_lock = asyncio.Lock()
+        self._retry_task: asyncio.Task[None] | None = None
+        self._listeners: set[Callable[[Block | Transaction], None]] = set()
+
+    def subscribe(self, listener: Callable[[Block | Transaction], None]) -> Callable[[], None]:
+        self._listeners.add(listener)
+        return lambda: self._listeners.discard(listener)
+
+    def _publish(self, item: Block | Transaction) -> None:
+        for listener in self._listeners:
+            listener(item)
+
+    async def close(self) -> None:
+        if self._retry_task is not None:
+            self._retry_task.cancel()
+            await asyncio.gather(self._retry_task, return_exceptions=True)
+
+    async def pending_write(self) -> bool:
+        async with self._blocks.engine.connect() as db:
+            return await db.scalar(select(pending_blocks.c.block_hash).limit(1)) is not None
+
+    async def has_block(self, digest: bytes) -> bool:
+        async with self._blocks.engine.connect() as db:
+            return (
+                await db.scalar(
+                    select(block_index.c.height).where(block_index.c.block_hash == digest)
+                )
+                is not None
+            )
+
+    def _schedule_retry(self) -> None:
+        if self._retry_task is None or self._retry_task.done():
+            self._retry_task = asyncio.create_task(self._retry_pending())
+
+    async def _retry_pending(self) -> None:
+        delay = 0.25
+        while True:
+            await asyncio.sleep(delay)
+            async with self._commit_lock:
+                async with self._blocks.engine.connect() as db:
+                    hashes = (
+                        await db.scalars(
+                            select(pending_blocks.c.block_hash).order_by(literal_column("rowid"))
+                        )
+                    ).all()
+                if not hashes:
+                    return
+            for digest in hashes:
+                async with self._commit_lock:
+                    async with self._blocks.engine.connect() as db:
+                        payload = await db.scalar(
+                            select(pending_blocks.c.payload).where(
+                                pending_blocks.c.block_hash == digest
+                            )
+                        )
+                    if payload is None:
+                        continue
+                    try:
+                        block = Block.from_bytes(payload)
+                        if block.block_hash != digest:
+                            raise ValueError("Pending block hash mismatch")
+                        log.info(
+                            "Retrying block commit",
+                            height=block.header.height,
+                            block_hash=digest.hex(),
+                        )
+                        changed = await self._commit(block)
+                        log.info(
+                            "Block retry completed",
+                            block_hash=digest.hex(),
+                            height=block.header.height,
+                            canonical=changed,
+                        )
+                    except grpc.aio.AioRpcError as error:
+                        if _transient(error):
+                            continue
+                        log.error(
+                            "Permanent shard failure",
+                            block_hash=digest.hex(),
+                            code=str(error.code()),
+                        )
+                    except ValueError, LookupError:
+                        log.exception("Invalid queued block", block_hash=digest.hex())
+                    await self._dequeue(digest)
+            async with self._commit_lock:
+                if not await self.pending_write():
+                    return
+            delay = min(delay * 2, 5)
+
+    async def _dequeue(self, digest: bytes) -> None:
+        async with self._blocks.engine.begin() as db:
+            await db.execute(pending_blocks.delete().where(pending_blocks.c.block_hash == digest))
 
     @asynccontextmanager
     async def _transaction(self, *, write: bool = False) -> AsyncIterator[AsyncConnection]:
@@ -82,6 +181,8 @@ class NodeStore:
                 select(canonical_blocks.c.block_hash).where(canonical_blocks.c.height == 0)
             )
         if existing is not None and genesis_file is None:
+            if await self.pending_write():
+                self._schedule_retry()
             return
         if not 0 <= difficulty <= 256:
             raise ValueError("Сложность genesis должна быть от 0 до 256")
@@ -96,19 +197,62 @@ class NodeStore:
         if existing is not None:
             if existing != genesis.block_hash:
                 raise ValueError("Настройки genesis расходятся с сохранённой цепочкой")
+            if await self.pending_write():
+                self._schedule_retry()
             return
         await self._blocks.save_validated_block(genesis)
         await self._blocks.canonical.consider_tip(genesis.block_hash)
 
     async def append_validated_block(self, block: Block) -> bool:
+        # Preserve the exact bytes even if the caller times out or the process restarts.
+        async with self._commit_lock:
+            digest = block.block_hash
+            try:
+                async with self._blocks.engine.begin() as db:
+                    await db.execute(
+                        insert(pending_blocks)
+                        .values(block_hash=digest, payload=block.to_bytes())
+                        .on_conflict_do_nothing()
+                    )
+                changed = await self._commit(block)
+                await self._dequeue(digest)
+            except asyncio.CancelledError:
+                self._schedule_retry()
+                raise
+            except grpc.aio.AioRpcError as error:
+                if _transient(error):
+                    self._schedule_retry()
+                    log.warning(
+                        "Shard unavailable, block queued",
+                        height=block.header.height,
+                        block_hash=digest.hex(),
+                    )
+                else:
+                    await self._dequeue(digest)
+                raise
+            except ValueError, LookupError:
+                await self._dequeue(digest)
+                raise
+            return changed
+
+    async def _commit(self, block: Block) -> bool:
         await self._blocks.save_validated_block(block)
         changed = await self._blocks.canonical.consider_tip(block.block_hash)
         if changed:
             async with self._tip_condition:
                 self._tip_condition.notify_all()
+            self._publish(block)
         return changed
 
     async def submit_mined_block(self, block: Block) -> bool:
+        if await self._extend_tip(block):
+            return True
+        # A background retry may have completed before the miner retried its RPC.
+        # Only acknowledge an exact replay of the current tip, including its body.
+        _, _, tip = await self.canonical_summary()
+        return tip == block.block_hash and await self._blocks.read_block(tip) == block.to_bytes()
+
+    async def _extend_tip(self, block: Block) -> bool:
         async with self._transaction() as db:
             tip_hash = await db.scalar(
                 select(canonical_blocks.c.block_hash).join(
@@ -241,6 +385,7 @@ class NodeStore:
                 staged.apply(row.transaction, verify_ed25519)
             staged.apply(transaction, verify_ed25519)
             await pool.add(transaction)
+        self._publish(transaction)
         return tx_id
 
     async def get_transaction_status(self, tx_id: str) -> tuple[TransactionStatus, int]:
@@ -336,6 +481,10 @@ class NodeStore:
     async def accept_peer_block(self, block: Block) -> bool:
         if block.header.height <= 0:
             raise ValueError("Peer block must follow genesis")
+        # The canonical UTXO snapshot suffices for a direct successor. Historical
+        # shards may be offline while the tip and its successor remain available.
+        if await self._extend_tip(block):
+            return True
         branch = []
         candidate = block
         while candidate.header.height > 0:
