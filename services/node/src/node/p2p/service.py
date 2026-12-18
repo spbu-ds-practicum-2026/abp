@@ -80,6 +80,7 @@ class P2PService:
         self._peer_lock = asyncio.Lock()
         self._outgoing: dict[PeerAddress, asyncio.Task[None]] = {}
         self.sessions: dict[PeerAddress, Session] = {}
+        self.failures: dict[PeerAddress, str] = {}
 
     async def start(self) -> None:
         if self.server is not None:
@@ -87,7 +88,7 @@ class P2PService:
         for peer in await self.store.get_known_peers():
             if len(self.peers) >= MAX_PEERS:
                 break
-            if peer != self.advertised_peer:
+            if peer != self.advertised_peer and not peer.session_only:
                 self.peers.add(peer)
 
         server = await asyncio.start_server(self._accept, self.host, self.port, start_serving=False)
@@ -125,6 +126,8 @@ class P2PService:
             peer = PeerAddress.parse(address, self.port)
         except ValueError:
             return
+        if peer.session_only:
+            return
         async with self._peer_lock:
             if peer == self.advertised_peer or peer in self.peers or len(self.peers) >= MAX_PEERS:
                 return
@@ -133,6 +136,8 @@ class P2PService:
             self._discovered.set()
 
     def _announce_peer(self, peer: PeerAddress) -> None:
+        if peer.session_only or (self.advertised_peer and self.advertised_peer.session_only):
+            return
         for address, session in self.sessions.items():
             if address != peer and session.remote_interval is not None:
                 session.announce_peer(peer)
@@ -205,6 +210,9 @@ class P2PService:
     async def _respond(self, request: Message) -> Message:
         match request.get("type"):
             case "peers":
+                if self.advertised_peer and self.advertised_peer.session_only:
+                    # Local seeds can be loopback addresses inside a container.
+                    return {"peers": []}
                 return {"peers": [str(peer) for peer in self.peers]}
             case "hashes":
                 heights = request.get("heights")
@@ -294,6 +302,7 @@ class P2PService:
                 return
             previous.writer.close()
         session = Session(reader, writer, self, outgoing, remote_interval)
+        self.failures.pop(peer, None)
         self.sessions[peer] = session
         if not previous:
             self._announce_peer(peer)
@@ -306,11 +315,13 @@ class P2PService:
                 log.info("P2P stream disconnected", peer=str(peer))
 
     async def _sync(self, peer: PeerAddress) -> None:
+        stage = "tcp"
         try:
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(peer.host, peer.port), IO_TIMEOUT
             )
             try:
+                stage = "handshake"
                 local = await self._hello()
                 await send(
                     writer,
@@ -321,7 +332,11 @@ class P2PService:
                     },
                 )
                 hello = await receive(reader)
+                if hello.get("genesis") != local["genesis"]:
+                    stage = "genesis"
                 height = await self._check_peer_hello(hello, local["genesis"])
+                stage = "sync"
+                self.failures.pop(peer, None)
                 if hello.get("stream") is True and local["address"]:
                     await self._session(
                         reader, writer, peer, height, hello.get("mempool_interval"), outgoing=True
@@ -331,6 +346,8 @@ class P2PService:
             finally:
                 await _close_writer(writer)
         except (EOFError, OSError, ValueError, RecursionError, grpc.aio.AioRpcError) as error:
+            if peer not in self.sessions:
+                self.failures[peer] = stage
             log.debug("Peer synchronization failed", peer=str(peer), error=str(error))
         except Exception:
             log.exception("Peer synchronization error", peer=str(peer))

@@ -34,6 +34,11 @@ class PeerAddress:
             raise ValueError("P2P endpoint port must be between 1 and 65535")
         return cls(host, port)
 
+    @property
+    def session_only(self) -> bool:
+        """Reserved .invalid names identify outbound peers without a dialable address."""
+        return self.host.rstrip(".").endswith(".invalid")
+
     def __str__(self) -> str:
         host = f"[{self.host}]" if ":" in self.host else self.host
         return f"{host}:{self.port}"
