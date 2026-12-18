@@ -1,6 +1,7 @@
 import asyncio
 import re
 
+import grpc
 import structlog
 from core.block import Block
 from core.miner import Miner
@@ -52,6 +53,8 @@ class MiningService(MiningServiceBase):
         if re.fullmatch(r"[0-9a-f]{64}", message.miner_address) is None:
             raise GRPCError(Status.INVALID_ARGUMENT, "Неверный адрес майнера")
         while True:
+            if await self._store.pending_write():
+                raise GRPCError(Status.UNAVAILABLE, "Узел завершает запись блока")
             parent = await self._store.get_tip_block()
             transactions = await self._store.mining_transactions()
             if (await self._store.get_tip_header()).block_hash != parent.block_hash:
@@ -82,6 +85,10 @@ class MiningService(MiningServiceBase):
 
         try:
             canonical = await self._store.submit_mined_block(block)
+        except grpc.aio.AioRpcError as error:
+            if error.code() in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED):
+                raise GRPCError(Status.UNAVAILABLE, "Шард временно недоступен") from error
+            raise
         except ValueError as error:
             raise GRPCError(Status.INVALID_ARGUMENT, str(error)) from error
         if canonical:

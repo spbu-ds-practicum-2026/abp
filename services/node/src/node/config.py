@@ -52,6 +52,7 @@ class NodeConfig:
     telemetry_id: str = ""
     telemetry_token: str = field(default="", repr=False)
     p2p_interval: PositiveFinite = 5.0
+    p2p_mempool_interval: PositiveFinite = 30.0
     log: LogConfig = field(default_factory=LogConfig)
     advertised_peer: PeerAddress | None = field(init=False, default=None)
     seed_peers: frozenset[PeerAddress] = field(init=False, default_factory=frozenset)

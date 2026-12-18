@@ -53,6 +53,15 @@ SHARD_RPC_CONFIG = json.dumps(
     }
 )
 
+# Durable outbox for validated bodies whose PutBlock/consider_tip has not finished.
+pending_blocks = Table(
+    "pending_blocks",
+    Base.metadata,
+    Column("block_hash", LargeBinary, primary_key=True),
+    Column("payload", LargeBinary, nullable=False),
+    sqlite_strict=True,
+)
+
 block_ranges = Table(
     "block_ranges",
     Base.metadata,
@@ -233,6 +242,7 @@ class BlockStorage:
                     allocation_policy,
                     block_index,
                     known_peers,
+                    pending_blocks,
                     *CANONICAL_TABLES,
                 ],
             )
