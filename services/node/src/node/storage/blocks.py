@@ -411,3 +411,44 @@ class BlockStorage:
         if self.on_shard_activity:
             self.on_shard_activity(endpoint, "GetBlock", height, block_hash.hex())
         return response.payload
+
+    async def shard_summary(self) -> list[dict]:
+        """Return configured shard endpoints, assigned height segments, and stored block counts."""
+        async with self._engine.connect() as db:
+            pool = list(
+                (
+                    await db.scalars(
+                        select(shard_pool.c.grpc_endpoint).order_by(shard_pool.c.position)
+                    )
+                ).all()
+            )
+            segments = list(
+                (
+                    await db.execute(
+                        select(
+                            segment_placement.c.height_from,
+                            segment_placement.c.height_to,
+                            segment_placement.c.grpc_endpoint,
+                        ).order_by(segment_placement.c.height_from)
+                    )
+                ).all()
+            )
+            heights = list((await db.scalars(select(block_index.c.height))).all())
+            pending_count = len((await db.scalars(select(pending_blocks.c.block_hash))).all())
+        endpoints = list(dict.fromkeys([*pool, *(row.grpc_endpoint for row in segments)]))
+        by_endpoint: dict[str, dict] = {
+            ep: {"endpoint": ep, "segments": [], "blocks": 0, "pending": pending_count}
+            for ep in endpoints
+        }
+        intervals: list[tuple[int, int, str]] = []
+        for row in segments:
+            by_endpoint[row.grpc_endpoint]["segments"].append(
+                f"{row.height_from}–{row.height_to - 1}"
+            )
+            intervals.append((row.height_from, row.height_to, row.grpc_endpoint))
+        starts = [item[0] for item in intervals]
+        for height in heights:
+            idx = bisect_right(starts, height) - 1
+            if idx >= 0 and height < intervals[idx][1]:
+                by_endpoint[intervals[idx][2]]["blocks"] += 1
+        return list(by_endpoint.values())

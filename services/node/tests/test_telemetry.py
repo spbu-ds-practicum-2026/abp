@@ -101,3 +101,58 @@ class TelemetryTest(unittest.IsolatedAsyncioTestCase):
         with patch("node.telemetry.post_snapshot") as post:
             await sink(snapshot)
         post.assert_called_once_with("https://example.test", "secret", snapshot)
+
+    async def test_reports_shard_and_mining_activity(self):
+        config = SimpleNamespace(
+            advertised_peer="node:1",
+            telemetry_id="",
+            http_host="",
+            http_port=0,
+            telemetry_url="",
+            telemetry_token="",
+        )
+
+        class Store:
+            async def canonical_summary(self):
+                return bytes(32), 2, bytes(32)
+
+            async def pending_count(self):
+                return 0
+
+        class Storage:
+            on_shard_activity = None
+
+            async def shard_summary(self):
+                return [{"endpoint": "shard:5401", "segments": ["0–1023"], "blocks": 3, "pending": 0}]
+
+        class Mining:
+            on_mining_activity = None
+
+        storage = Storage()
+        mining = Mining()
+        snapshots = []
+        done = asyncio.Event()
+
+        async def sink(snapshot):
+            snapshots.append(snapshot)
+            if len(snapshots) == 1:
+                storage.on_shard_activity("shard:5401", "PutBlock", 2, "aa" * 32)
+                mining.on_mining_activity("bb" * 32, "SubmitBlock", 2, "aa" * 32)
+            elif len(snapshots) == 2:
+                done.set()
+
+        service = TelemetryService(
+            config, Store(), None, sink=sink, storage=storage, mining=mining
+        )
+        await service.start()
+        try:
+            await asyncio.wait_for(done.wait(), 2)
+        finally:
+            await service.close()
+        self.assertIsNone(storage.on_shard_activity)
+        self.assertIsNone(mining.on_mining_activity)
+        second = snapshots[1]
+        self.assertEqual([e["kind"] for e in second["activity"]], ["PutBlock", "SubmitBlock"])
+        self.assertEqual(second["shards"][0]["writes"], 1)
+        self.assertTrue(second["miner"]["active"])
+        self.assertEqual(second["miner"]["submitted"], 1)
