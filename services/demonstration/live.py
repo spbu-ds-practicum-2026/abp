@@ -25,8 +25,10 @@ from node.p2p.address import PeerAddress
 from node.p2p.service import P2PService
 from node.storage.blocks import BlockStorage
 from node.store import NodeStore
+from node.telemetry import report_nodes
 
 from .network import rpc
+from .telemetry import Snapshot, accept_snapshot
 
 log = logging.getLogger(__name__)
 DEFAULT_SEED = "node.pmwallet.m-xim.ru:6001"
@@ -89,6 +91,7 @@ class LiveNetwork:
         self.tip_history = {}
         self.stack = None
         self.error = None
+        self.registry = None
 
     def publish(self, event):
         for queue in self.listeners:
@@ -150,35 +153,26 @@ class LiveNetwork:
             self.emit(node, node, "MempoolAccepted", item.tx_id)
         self.publish({"refresh": True})
 
-    def observe(self, i, address, outbound, kind, ref):
-        if not self.listeners:
-            return
-        local = self.address(i)
-        aliases = self.aliases()
-        remote = aliases.get(address, address)
-        # Each local-to-local frame is visible twice. Keep the sending side.
-        if not outbound and remote in aliases.values():
-            return
-        src, dst = (local, remote) if outbound else (remote, local)
-        self.emit(src, dst, kind, ref, observed=local)
-
     def report(self, node, registry):
         if not self.listeners:
             return
-        local = self.aliases()
-        addresses = set(local) | set(local.values())
-        sender = node.address or "id:" + node.id
-        if sender in addresses:
-            return
+        aliases = self.aliases()
+
+        def resolve(address):
+            return aliases.get(address, address)
+
+        sender = resolve(node.address) if node.address else "id:" + node.id
         online = {
-            n.address
+            resolve(n.address)
             for seen, n in registry.nodes.values()
-            if time.monotonic() - seen < 15 and n.activity is not None
+            if n.address and time.monotonic() - seen < 15 and n.activity is not None
         }
         for event in node.activity or []:
-            if event.peer in addresses or (not event.outbound and event.peer in online):
+            peer = resolve(event.peer)
+            # Prefer the sender's observation when both ends report telemetry.
+            if not event.outbound and peer in online:
                 continue
-            src, dst = (sender, event.peer) if event.outbound else (event.peer, sender)
+            src, dst = (sender, peer) if event.outbound else (peer, sender)
             self.publish(
                 {
                     "src": src,
@@ -206,7 +200,7 @@ class LiveNetwork:
                     mempool_interval = float(os.getenv("P2P_MEMPOOL_INTERVAL", "30"))
                     if not math.isfinite(mempool_interval) or mempool_interval <= 0:
                         raise ValueError("P2P_MEMPOOL_INTERVAL must be finite and positive")
-                    nodes, clients, tips = {}, {}, {}
+                    nodes, clients, tips, configs = {}, {}, {}, {}
                     for i in (1, 2):
                         seeds = list(self.seeds)
                         if i == 2:
@@ -224,6 +218,7 @@ class LiveNetwork:
                             ),
                             genesis_file=os.getenv("DEMO_GENESIS_FILE") or None,
                         )
+                        configs[i] = config
                         container = await stack.enter_async_context(
                             make_async_container(NodeProvider(config))
                         )
@@ -250,8 +245,23 @@ class LiveNetwork:
                     self.clients = clients
                     self.tip_history = tips
                     for i, (store, peer) in nodes.items():
-                        peer.on_activity = partial(self.observe, i)
                         stack.callback(store.subscribe(partial(self.observe_store, i)))
+                        if self.registry is not None:
+
+                            async def sink(snapshot):
+                                accept_snapshot(
+                                    self.registry, self, Snapshot.model_validate(snapshot)
+                                )
+
+                            task = asyncio.create_task(
+                                report_nodes(configs[i], store, peer, sink=sink)
+                            )
+
+                            async def stop_reporter(task=task):
+                                task.cancel()
+                                await asyncio.gather(task, return_exceptions=True)
+
+                            stack.push_async_callback(stop_reporter)
                     self.stack = stack.pop_all()
                     self.publish({"refresh": True})
                 except Exception:
@@ -262,6 +272,9 @@ class LiveNetwork:
         async with self.lock:
             if self.stack:
                 await self.stack.aclose()
+            if self.registry is not None:
+                for _, peer in self.nodes.values():
+                    self.registry.nodes.pop(str(peer.advertised_peer), None)
             self.nodes.clear()
             self.clients.clear()
             self.miner_seen.clear()

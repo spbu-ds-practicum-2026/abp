@@ -19,12 +19,14 @@ from node.di import NodeProvider
 from node.p2p.address import PeerAddress
 from node.p2p.service import P2PService
 from node.store import NodeStore
+from node.telemetry import report_nodes
 from shard.service import shard_server
 
 from .checks import LiveChecks
 from .live import LiveNetwork
 from .live_scenarios import CATALOG, LiveScenarios
 from .network import mining
+from .telemetry import Registry, Snapshot, accept_snapshot
 
 
 class TestLive(unittest.IsolatedAsyncioTestCase):
@@ -61,7 +63,7 @@ class TestLive(unittest.IsolatedAsyncioTestCase):
         )
         container = await self.enterAsyncContext(make_async_container(NodeProvider(cfg)))
         store = await container.get(NodeStore)
-        external = P2PService(store, "127.0.0.1", 0, None, interval=0.1)
+        external = P2PService(store, "127.0.0.1", 0, None, interval=0.1, mempool_interval=0.2)
         await external.start()
         self.addAsyncCleanup(external.close)
         addr = PeerAddress("127.0.0.1", external.server.sockets[0].getsockname()[1])
@@ -79,6 +81,19 @@ class TestLive(unittest.IsolatedAsyncioTestCase):
             )
         )
         live = LiveNetwork(root / "live")
+        live.registry = Registry()
+        cfg.advertised_peer = addr
+
+        async def receive_report(snapshot):
+            accept_snapshot(live.registry, live, Snapshot.model_validate(snapshot))
+
+        reporter = asyncio.create_task(report_nodes(cfg, store, external, sink=receive_report))
+
+        async def stop_reporter():
+            reporter.cancel()
+            await asyncio.gather(reporter, return_exceptions=True)
+
+        self.addAsyncCleanup(stop_reporter)
         self.addAsyncCleanup(live.stop)
         await live.start()
         self.assertIsNone(live.error)
@@ -105,6 +120,20 @@ class TestLive(unittest.IsolatedAsyncioTestCase):
             )
 
         await converge(0)
+        events = asyncio.Queue()
+        live.listeners.add(events)
+        self.addCleanup(live.listeners.discard, events)
+        async with asyncio.timeout(12):
+            while len(live.registry.nodes) < 3:
+                await asyncio.sleep(0.05)
+            observed = set()
+            while len(observed) < 2:
+                event = await events.get()
+                if event.get("kind") in {"MempoolInv", "GetMempool"}:
+                    src, dst = event["src"], event["dst"]
+                    if str(addr) in (src, dst) and live.address(1) in (src, dst):
+                        observed.add(src == str(addr))
+        self.assertEqual(observed, {False, True})
         self.assertFalse(external.peers)
         checks = LiveChecks(live)
         first = Miner().build_next_block(await store.get_tip_block(), (), checks.address)

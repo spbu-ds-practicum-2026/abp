@@ -185,6 +185,7 @@ async def lifespan(app):
     app.state.registry = Registry()
     temp = tempfile.TemporaryDirectory(prefix="pm-live-")
     live = app.state.live = LiveNetwork(Path(os.getenv("DEMO_LIVE_DATA") or temp.name))
+    live.registry = app.state.registry
     app.state.checks = LiveChecks(live)
     app.state.live_scenarios = LiveScenarios(app.state.checks)
     console = app.state.console = Console()

@@ -58,6 +58,13 @@ class Registry:
         self.nodes[node.id] = time.monotonic(), node
 
 
+def accept_snapshot(registry: Registry, live, node: Snapshot):
+    """Process local and HTTP reports through the same pipeline."""
+    registry.update(node)
+    if node.activity and live is not None:
+        live.report(node, registry)
+
+
 @router.post("/api/nodes", status_code=204)
 async def receive_node(request: Request, node: Snapshot):
     token = os.getenv("TELEMETRY_TOKEN")
@@ -70,10 +77,7 @@ async def receive_node(request: Request, node: Snapshot):
             raise HTTPException(401)
     elif not request.client or request.client.host not in {"127.0.0.1", "::1"}:
         raise HTTPException(403)
-    registry = request.app.state.registry
-    registry.update(node)
-    if node.activity:
-        request.app.state.live.report(node, registry)
+    accept_snapshot(request.app.state.registry, getattr(request.app.state, "live", None), node)
 
 
 @router.get("/api/nodes")
