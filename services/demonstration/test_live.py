@@ -194,6 +194,11 @@ class TestLive(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await store.get_balance(bytes.fromhex("cd" * 32)))[0], 1)
         state = await live.snapshot()
         self.assertTrue(all(node["chain_addresses"].get("cd" * 32) == "1" for node in state["nodes"]))
+        self.assertTrue(state["nodes"][0]["miner"]["active"])
+        self.assertGreaterEqual(state["nodes"][0]["miner"]["submitted"], 1)
+        self.assertTrue(state["nodes"][0]["shards"])
+        self.assertGreaterEqual(state["nodes"][0]["shards"][0]["blocks"], 3)
+        self.assertGreaterEqual(state["nodes"][0]["shards"][0]["writes"], 1)
         async with asyncio.timeout(12):
             await scenarios.task
         outcome = scenarios.snapshot()
@@ -206,7 +211,7 @@ class TestLive(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome["status"], "inconclusive")
         reports = {row["case"]: row for row in outcome["results"]}
         self.assertEqual(set(reports), set(CATALOG) - {"all", "demo"})
-        for case in ("1", "2", "4", "i1", "i3", "i4", "i5"):
+        for case in ("1", "2", "4", "nodes", "i1", "i3", "i4", "i5"):
             self.assertEqual(reports[case]["status"], "passed", reports[case])
         for case in ("2b", "3", "i2"):
             self.assertEqual(reports[case]["status"], "inconclusive", reports[case])

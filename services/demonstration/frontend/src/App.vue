@@ -76,6 +76,14 @@ const stateLabels = {
   ready: "Готов к запуску", running: "Выполняется", passed: "Проверки пройдены",
   failed: "Ошибка сценария", stopped: "Остановлен", inconclusive: "Недостаточно наблюдений",
 };
+const speedOptions = [
+  { value: "0.25x", label: "0.25x (медл.)" },
+  { value: "0.5x", label: "0.5x" },
+  { value: "1x", label: "1x" },
+  { value: "2x", label: "2x" },
+  { value: "4x", label: "4x" },
+  { value: "8x", label: "8x" },
+];
 
 const roleIcons = { wallet: "wallet", node: "server", client: "wallet", miner: "zap", shard: "database" };
 const formatTime = new Intl.DateTimeFormat("ru", { timeStyle: "medium" });
@@ -114,8 +122,8 @@ const walletReady = computed(() => {
 const liveScenario = shallowRef({ status: "ready", results: [], catalog: [] });
 const reports = ref([]);
 const checks = ref({ nodes: [] });
-const guidedFrame = shallowRef({ state: {}, speed: 1, status: "ready" });
-const autoFrame = shallowRef({ state: {}, speed: 4, status: "ready" });
+const guidedFrame = shallowRef({ state: {}, speed: 1, status: "ready", stepIndex: -1, totalSteps: 0, atLatest: true });
+const autoFrame = shallowRef({ state: {}, speed: 4, status: "ready", stepIndex: -1, totalSteps: 0, atLatest: true });
 const liveLog = shallowRef([]);
 const guidedLog = shallowRef([]), autoLog = shallowRef([]);
 const liveConnection = ref("connecting"), labConnection = ref("connecting"), autoConnection = ref("connecting");
@@ -137,10 +145,21 @@ const logFilter = ref("chain");
 let liveStream, labStream, autoStream, refreshTimer, notifyTimer, refreshInFlight, liveRefreshTimer;
 let sequence = 0;
 
+const stepIndex = computed(() => frame.value.stepIndex ?? (labLog.value.length - 1));
+const totalSteps = computed(() => frame.value.totalSteps ?? labLog.value.length);
+const atLatest = computed(() => frame.value.atLatest ?? true);
+const activeStepEntry = computed(() => (isPlan.value && stepIndex.value >= 0 ? labLog.value[stepIndex.value] || null : null));
+const inspectedEvent = computed(() => {
+  if (!isLab.value || !activeStepEntry.value?.visual) return null;
+  if (frame.value.paused || !atLatest.value || !busy.value) return activeStepEntry.value;
+  return null;
+});
 const activeLog = computed(() => isPlan.value ? labLog.value : liveLog.value);
-const latestActivity = computed(() => activeLog.value.findLast(event => event.visual));
+const scopedLabLog = computed(() => (isLab.value && stepIndex.value >= 0 ? labLog.value.slice(0, stepIndex.value + 1) : labLog.value));
+const recentEvents = computed(() => (isPlan.value ? scopedLabLog.value : liveLog.value).slice(-16));
+const latestActivity = computed(() => (isPlan.value ? scopedLabLog.value : liveLog.value).findLast(event => event.visual));
 const clientContact = computed(() => {
-  const event = labLog.value.findLast(entry => entry.src === "W" || entry.dst === "W");
+  const event = scopedLabLog.value.findLast(entry => entry.src === "W" || entry.dst === "W");
   return event?.src === "W" ? event.dst : event?.src;
 });
 const visibleLog = computed(() => activeLog.value.filter(event => logFilter.value === "all" ||
@@ -148,40 +167,54 @@ const visibleLog = computed(() => activeLog.value.filter(event => logFilter.valu
   (logFilter.value === "warnings" ? ["warn", "error"].includes(event.tone) : event.type === logFilter.value))
   .slice().reverse());
 const model = computed(() => isPlan.value
-  ? scenarioGraph(frame.value.state, labLog.value.at(-1), clientContact.value)
+  ? scenarioGraph(frame.value.state, activeStepEntry.value || labLog.value.at(-1), clientContact.value)
   : liveGraph(live.value, reports.value, checks.value.wallet));
 const graphNodes = computed(() => model.value.items.filter(item => item.type === "node"));
+const graphMiners = computed(() => model.value.items.filter(item => item.type === "miner"));
+const activeMinerCount = computed(() => graphMiners.value.filter(item => !item.idle).length);
+const graphShards = computed(() => model.value.items.filter(item => item.type === "shard"));
+const onlineShardCount = computed(() => graphShards.value.filter(item => !item.offline).length);
 const p2pCount = computed(() => model.value.links.filter(link => link.type === "p2p").length);
 const heights = computed(() => graphNodes.value.map(item => item.data.height).filter(Number.isFinite));
 const tipHeight = computed(() => heights.value.length ? "#" + Math.max(...heights.value) : "—");
 const connection = computed(() => automatic.value ? autoConnection.value : isLab.value ? labConnection.value : liveConnection.value);
 const busy = computed(() => frame.value.status === "running");
+const canStepBack = computed(() => isLab.value && stepIndex.value > 0);
+const canStepForward = computed(() => isLab.value && ((totalSteps.value > 0 && stepIndex.value < totalSteps.value - 1) || (busy.value && frame.value.paused)));
 const scenarioStatus = computed(() => selected.value === frame.value.case ? frame.value.status : "ready");
-const scenarioLabel = computed(() => frame.value.paused && busy.value
-  ? "На паузе" : stateLabels[scenarioStatus.value]);
+const scenarioLabel = computed(() => {
+  if (isLab.value && !atLatest.value && totalSteps.value > 0) return `Просмотр шага ${stepIndex.value + 1} / ${totalSteps.value}`;
+  return frame.value.paused && busy.value ? "На паузе" : stateLabels[scenarioStatus.value];
+});
 const graphRun = computed(() => {
   const event = latestActivity.value;
   const actors = event ? [event.src, event.dst].filter(Boolean) : [];
   if (isPlan.value) {
     const data = frame.value;
     if (!catalog[data.case]) return null;
-    const chapter = labLog.value.findLast(entry => entry.op.startsWith("E2E · "));
+    const logSlice = scopedLabLog.value;
+    const chapter = logSlice.findLast(entry => entry.op.startsWith("E2E · "));
     const current = chapter ? Number(chapter.op.split("·")[1]) : 0;
     const count = data.case === "all" ? 4 : Number(data.case[0]);
     const steps = count > 1 ? ["Перевод", "Доставка", "Реорганизация", "Новый узел"]
       .slice(0, count).map((label, index) => {
         const id = index + 1;
-        const status = data.status === "passed" || id < current ? "done"
-          : id === current && data.status === "failed" ? "failed"
-          : id === current && busy.value ? "active" : "waiting";
+        const status = (data.status === "passed" && atLatest.value) || id < current ? "done"
+          : id === current && data.status === "failed" && atLatest.value ? "failed"
+          : id === current && (busy.value || !atLatest.value) ? "active" : "waiting";
         return { id, label, status };
       }) : [];
+    const currentEntry = activeStepEntry.value;
     return {
-      title: catalog[data.case][0], status: data.status, steps, actors: busy.value ? actors : [],
-      statusLabel: data.paused && busy.value ? "На паузе" : stateLabels[data.status],
-      message: data.status === "failed" ? labLog.value.at(-1)?.text
-        : data.status === "passed" ? "Проверки тест-плана завершены"
-        : busy.value ? event?.text || chapter?.text || "Подготовка цепочки" : "",
+      title: catalog[data.case][0], status: data.status, steps,
+      actors: busy.value || !atLatest.value ? actors : [],
+      statusLabel: isLab.value && !atLatest.value && totalSteps.value > 0
+        ? `Шаг ${stepIndex.value + 1} / ${totalSteps.value}`
+        : data.paused && busy.value ? "На паузе" : stateLabels[data.status],
+      message: !atLatest.value && currentEntry ? currentEntry.text
+        : data.status === "failed" ? labLog.value.at(-1)?.text
+        : data.status === "passed" ? (currentEntry?.text || "Проверки тест-плана завершены")
+        : busy.value ? currentEntry?.text || event?.text || chapter?.text || "Подготовка цепочки" : "",
     };
   }
   const data = liveScenario.value;
@@ -290,8 +323,8 @@ function trace(raw, lab) {
     raw,
   };
 }
-function runGraph(events, speed) {
-  for (const event of events.filter(entry => entry.visual).slice(-8)) graph.value?.pulse(event, speed);
+function runGraph(events, speed, options) {
+  for (const event of events.filter(entry => entry.visual).slice(-16)) graph.value?.pulse(event, speed, options);
 }
 function scheduleRefresh() {
   if (liveRefreshTimer) return;
@@ -337,14 +370,21 @@ function receivePlan(event, auto) {
   const targetFrame = auto ? autoFrame : guidedFrame;
   const targetLog = auto ? autoLog : guidedLog;
   const targetConnection = auto ? autoConnection : labConnection;
+  const prevStep = targetFrame.value.stepIndex;
   const reconnect = targetConnection.value !== "open" || targetFrame.value.case === data.case;
   targetFrame.value = data;
   if (data.reset && catalog[data.case]) (auto ? autoSelection : guidedSelection).value = data.case;
-  const entries = data.events.map(raw => trace(raw, true));
+  const baseIndex = data.reset ? 0 : targetLog.value.length;
+  const entries = data.events.map((raw, idx) => ({ ...trace(raw, true), stepIndex: baseIndex + idx }));
   targetLog.value = [...(data.reset ? [] : targetLog.value), ...entries];
   if (!(auto ? automatic.value : isLab.value)) return;
   if (data.reset) graph.value?.clear();
-  runGraph(data.reset && reconnect ? [] : entries, data.speed);
+  if (entries.length) {
+    runGraph(data.reset && reconnect ? [] : entries, data.speed);
+  } else if (!auto && data.stepIndex != null && data.stepIndex !== prevStep && data.stepIndex >= 0) {
+    const entry = targetLog.value[data.stepIndex];
+    if (entry?.visual) runGraph([entry], Math.min(data.speed || 1, 1), { immediate: true });
+  }
 }
 
 async function perform(action, task) {
@@ -358,9 +398,22 @@ async function perform(action, task) {
     pending.value = "";
   }
 }
-function control(action, paused = false) {
+function control(action, paused = false, step = null) {
   const params = new URLSearchParams({ mode: automatic.value ? "automatic" : "guided", paused });
+  if (step != null) params.set("step", String(step));
   return perform(action, () => request("/api/control/" + action + "?" + params, "POST"));
+}
+function onKeydown(event) {
+  if (!isLab.value || detail.value || pending.value) return;
+  const tag = event.target?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (event.key === "ArrowLeft" && canStepBack.value) {
+    event.preventDefault();
+    control("prev");
+  } else if (event.key === "ArrowRight" && canStepForward.value) {
+    event.preventDefault();
+    control("next");
+  }
 }
 function applyLiveScenario(update) {
   const current = liveScenario.value;
@@ -451,6 +504,7 @@ function connect(url, status, receive) {
 }
 onMounted(() => {
   addEventListener("hashchange", modeChanged);
+  addEventListener("keydown", onKeydown);
   liveStream = connect("/api/activity", liveConnection, receiveLive);
   labStream = connect("/api/events", labConnection, event => receivePlan(event, false));
   autoStream = connect("/api/events?mode=automatic", autoConnection, event => receivePlan(event, true));
@@ -462,6 +516,7 @@ onBeforeUnmount(() => {
   labStream?.close();
   autoStream?.close();
   removeEventListener("hashchange", modeChanged);
+  removeEventListener("keydown", onKeydown);
   clearInterval(refreshTimer);
   clearTimeout(notifyTimer);
   clearTimeout(liveRefreshTimer);
@@ -506,14 +561,21 @@ onBeforeUnmount(() => {
       <p>P2P-связи</p><strong>{{ p2pCount }}</strong>
     </article>
     <article class="metric">
+      <p>Майнеры</p><strong>{{ isPlan ? graphMiners.length : `${activeMinerCount}/${graphMiners.length}` }}</strong>
+    </article>
+    <article class="metric">
+      <p>Шарды</p><strong>{{ `${onlineShardCount}/${graphShards.length}` }}</strong>
+    </article>
+    <article class="metric">
       <p>Макс. высота</p><strong>{{ tipHeight }}</strong>
     </article>
   </section>
 
   <div class="workspace">
     <NetworkGraph ref="graph" :model="model" :node-count="graphNodes.length"
-          :connection="connection" :is-lab="isPlan" :busy="busy" :paused="isLab && frame.paused"
-      :latest="latestActivity" :run="graphRun" @event="showDetail('event', $event.title, $event)" @inspect="inspect"
+      :connection="connection" :is-lab="isPlan" :busy="busy" :paused="isLab && (frame.paused || !atLatest)"
+      :latest="latestActivity" :inspected-event="inspectedEvent" :recent-events="recentEvents" :run="graphRun"
+      @event="showDetail('event', $event.title, $event)" @inspect="inspect"
       @participants="showDetail('components', 'Участники графа')" />
     <aside class="card controls" aria-labelledby="actions-title">
       <header class="card-heading">
@@ -548,13 +610,21 @@ onBeforeUnmount(() => {
           </button>
           <label v-if="isLab" class="speed-control">Скорость
           <select aria-label="Скорость сценария" :value="frame.speed + 'x'" :disabled="Boolean(pending)" @change="control($event.target.value)">
-            <option v-for="speed in [1, 2, 4, 8]" :key="speed">{{ speed }}x</option>
+            <option v-for="item in speedOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
           </select></label>
         </div>
-        <div v-if="busy" class="toolbar">
-          <button v-if="isLab" type="button" class="button grow" :disabled="!frame.paused || Boolean(pending)" @click="control('step')">
-            <ui-icon name="skip-forward"></ui-icon> Шаг
+        <div v-if="isLab && (busy || totalSteps > 0)" class="toolbar step-nav" aria-label="Навигация по шагам">
+          <button type="button" class="button grow" :disabled="!canStepBack || Boolean(pending)" @click="control('prev')">
+            <ui-icon name="skip-back"></ui-icon> Назад
           </button>
+          <span class="step-counter" :title="`Шаг ${stepIndex + 1} из ${totalSteps}`">
+            {{ totalSteps ? `${stepIndex + 1} / ${totalSteps}` : '—' }}
+          </span>
+          <button type="button" class="button grow" :disabled="!canStepForward || Boolean(pending)" @click="control('next')">
+            Вперёд <ui-icon name="skip-forward"></ui-icon>
+          </button>
+        </div>
+        <div v-if="busy" class="toolbar">
           <button type="button" class="button grow" :disabled="Boolean(pending)" @click="control('stop')">
             <ui-icon name="square"></ui-icon> Остановить
           </button>
@@ -571,7 +641,7 @@ onBeforeUnmount(() => {
           :disabled="Boolean(pending) || connection !== 'open'" @click="control(selected, true)">
           <ui-icon name="skip-forward" /> Начать по шагам
         </button>
-        <p v-if="isLab && busy" class="muted small plan-note">{{ frame.paused ? 'Нажимайте «Шаг», чтобы переходить к следующему событию.' : 'Поставьте сценарий на паузу для просмотра по шагам.' }}</p>
+        <p v-if="isLab && (busy || totalSteps > 0)" class="muted small plan-note">{{ !atLatest ? 'Просмотр истории шагов. Нажмите «Вперёд», «Назад» или клавиши ← / →.' : frame.paused && busy ? 'Нажимайте «Назад» и «Вперёд» (или ← / →) для перехода по шагам.' : busy ? 'Поставьте на паузу, замедлите скорость (0.25x / 0.5x) или нажмите «Назад».' : 'Сценарий завершён — можно перелистывать шаги кнопками «Назад» и «Вперёд».' }}</p>
         <section v-if="labEvidence" class="lab-evidence" aria-label="Наблюдения за цепочкой">
           <h3>Состояние цепочки</h3>
           <p class="muted small">Снимок {{ labNodes.length }} нод; во время разделения сети расхождение ожидаемо.</p>
@@ -627,7 +697,8 @@ onBeforeUnmount(() => {
   </div>
 
   <ActivityJournal :is-lab="isPlan" :event-count="activeLog.length" :visible-log="visibleLog"
-    :filter="logFilter" @filter="logFilter = $event" @export="exportLog"
+    :filter="logFilter" :active-step-index="isLab ? stepIndex : -1" :can-jump="isLab && totalSteps > 0"
+    @filter="logFilter = $event" @export="exportLog" @jump="control('goto', false, $event)"
     @inspect="showDetail('event', $event.title, $event)" />
 
   <DialogRoot :open="Boolean(detail)" @update:open="closeDetail">

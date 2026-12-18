@@ -7,8 +7,10 @@ const props = defineProps({
   eventCount: Number,
   visibleLog: { type: Array, required: true },
   filter: String,
+  activeStepIndex: { type: Number, default: -1 },
+  canJump: Boolean,
 });
-defineEmits(["filter", "export", "inspect"]);
+defineEmits(["filter", "export", "inspect", "jump"]);
 
 const list = ref(null);
 const query = ref("");
@@ -63,16 +65,24 @@ watch(() => props.visibleLog[0]?.id, async () => {
   <template v-else>
   <div class="journal-summary">Показано {{ displayed.length }} из {{ matches.length }} · {{ frozen ? 'журнал зафиксирован' : 'новые события сверху' }}<span v-if="!isLab"> · хранится до 500 последних</span></div>
   <div class="event-list" ref="list">
-    <button v-for="event in displayed" :key="event.id" class="event-row" type="button"
-      @click="$emit('inspect', event)">
-      <time>{{ formatTime.format(event.at) }}</time>
-      <span class="event-name" :class="event.tone" :style="{ '--signal-color': event.visual?.color }">
-        <ui-icon :name="event.visual?.icon || roleIcons[event.type] || 'waypoints'"></ui-icon>{{ event.title }}
-      </span>
-      <span class="event-route">{{ event.route || 'Сценарий' }}</span>
-      <span class="event-text">{{ event.text }}</span>
-      <ui-icon name="chevron-right"></ui-icon>
-    </button>
+    <div v-for="event in displayed" :key="event.id" class="event-row-wrap"
+      :class="{ 'is-current-step': isLab && activeStepIndex >= 0 && event.stepIndex === activeStepIndex }">
+      <button class="event-row" type="button" @click="$emit('inspect', event)">
+        <time>{{ isLab && event.stepIndex != null ? '#' + (event.stepIndex + 1) : formatTime.format(event.at) }}</time>
+        <span class="event-name" :class="event.tone" :style="{ '--signal-color': event.visual?.color }">
+          <ui-icon :name="event.visual?.icon || roleIcons[event.type] || 'waypoints'"></ui-icon>{{ event.title }}
+        </span>
+        <span class="event-route">{{ event.route || 'Сценарий' }}</span>
+        <span class="event-text">{{ event.text }}</span>
+        <ui-icon name="chevron-right"></ui-icon>
+      </button>
+      <button v-if="canJump && event.stepIndex != null" type="button" class="step-jump-btn"
+        :title="'Перейти к шагу ' + (event.stepIndex + 1)"
+        :aria-label="'Перейти к шагу ' + (event.stepIndex + 1)"
+        @click.stop="$emit('jump', event.stepIndex)">
+        <ui-icon name="scan"></ui-icon>
+      </button>
+    </div>
   </div>
   <div v-if="displayed.length < matches.length" class="journal-more">
     <button type="button" class="button" @click="limit += 50">Показать ещё 50</button>

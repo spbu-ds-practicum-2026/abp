@@ -145,7 +145,7 @@ class PublicDashboard(unittest.TestCase):
         with request("/api/checks/scenarios", auth) as r:
             data = json.load(r)
             self.assertEqual(data["status"], "ready")
-            self.assertEqual(len(data["catalog"]), 12)
+            self.assertEqual(len(data["catalog"]), 13)
         payload = snapshot("node-1", 42).model_dump()
         with self.assertRaises(HTTPError) as err:
             post_snapshot(url, password, payload)

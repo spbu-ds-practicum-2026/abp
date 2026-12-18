@@ -21,6 +21,24 @@ class Activity(BaseModel, extra="forbid", strict=True):
     at: Annotated[int, Field(ge=0, le=2**53 - 1)]
 
 
+class ShardInfo(BaseModel, extra="forbid", strict=True):
+    endpoint: Endpoint
+    segments: Annotated[list[Annotated[str, Field(max_length=64)]], Field(max_length=64)] = []
+    blocks: Annotated[int, Field(ge=0)] = 0
+    pending: Annotated[int, Field(ge=0)] = 0
+    writes: Annotated[int, Field(ge=0)] = 0
+    reads: Annotated[int, Field(ge=0)] = 0
+    last_op: Annotated[str, Field(max_length=24)] | None = None
+    last_height: Annotated[int, Field(ge=0)] | None = None
+
+
+class MinerInfo(BaseModel, extra="forbid", strict=True):
+    active: bool = False
+    templates: Annotated[int, Field(ge=0)] = 0
+    submitted: Annotated[int, Field(ge=0)] = 0
+    last_height: Annotated[int, Field(ge=0)] | None = None
+
+
 class Snapshot(BaseModel, extra="forbid", strict=True):
     id: Annotated[str, Field(min_length=1, max_length=320, pattern=r"\S")]
     address: Annotated[str, Field(max_length=320)]
@@ -31,6 +49,8 @@ class Snapshot(BaseModel, extra="forbid", strict=True):
     activity: Annotated[list[Activity], Field(max_length=64)] | None = None
     sessions: Annotated[list[Endpoint], Field(max_length=32)] = []
     peers: Annotated[list[Endpoint], Field(max_length=32)]
+    shards: Annotated[list[ShardInfo], Field(max_length=32)] | None = None
+    miner: MinerInfo | None = None
 
 
 class Registry:

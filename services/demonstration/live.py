@@ -43,15 +43,44 @@ class ObservedMining(MiningService):
 
     async def get_block_template(self, message):
         result = await super().get_block_template(message)
-        self.network.miner_seen[self.index] = time.monotonic()
+        block = Block.from_bytes(result.block)
+        now = time.monotonic()
+        self.network.miner_seen[self.index] = now
+        stats = self.network.miner_stats.setdefault(
+            self.index, {"templates": 0, "submitted": 0, "last_height": None, "last_at": None}
+        )
+        stats["templates"] += 1
+        stats["last_height"] = block.header.height
+        stats["last_at"] = int(time.time() * 1000)
         self.network.emit(
-            self.network.address(self.index), f"miner:{self.index}", "GetBlockTemplate"
+            self.network.address(self.index),
+            f"miner:{self.index}",
+            "GetBlockTemplate",
+            height=block.header.height,
         )
         return result
 
     async def submit_mined_block(self, message):
-        self.network.miner_seen[self.index] = time.monotonic()
-        self.network.emit(f"miner:{self.index}", self.network.address(self.index), "SubmitBlock")
+        now = time.monotonic()
+        self.network.miner_seen[self.index] = now
+        height = None
+        try:
+            height = Block.from_bytes(message.block).header.height
+        except ValueError:
+            pass
+        stats = self.network.miner_stats.setdefault(
+            self.index, {"templates": 0, "submitted": 0, "last_height": None, "last_at": None}
+        )
+        stats["submitted"] += 1
+        if height is not None:
+            stats["last_height"] = height
+        stats["last_at"] = int(time.time() * 1000)
+        self.network.emit(
+            f"miner:{self.index}",
+            self.network.address(self.index),
+            "SubmitBlock",
+            height=height,
+        )
         return await super().submit_mined_block(message)
 
 
@@ -86,8 +115,11 @@ class LiveNetwork:
         self.listeners = set()
         self.lock = asyncio.Lock()
         self.nodes = {}
+        self.storages = {}
         self.clients = {}
         self.miner_seen = {}
+        self.miner_stats = {}
+        self.shard_stats = {}
         self.tip_history = {}
         self.stack = None
         self.error = None
@@ -134,6 +166,16 @@ class LiveNetwork:
 
     def observe_shard(self, i, endpoint, kind, height, ref):
         node, shard = self.address(i), f"shard:{i}"
+        stats = self.shard_stats.setdefault(i, {}).setdefault(
+            endpoint, {"writes": 0, "reads": 0, "last_op": None, "last_height": None, "last_at": None}
+        )
+        if kind == "PutBlock":
+            stats["writes"] += 1
+        elif kind == "GetBlock":
+            stats["reads"] += 1
+        stats["last_op"] = kind
+        stats["last_height"] = height
+        stats["last_at"] = int(time.time() * 1000)
         src, dst = (node, shard) if kind == "PutBlock" else (shard, node)
         self.emit(src, dst, kind, ref, height=height, endpoint=endpoint)
 
@@ -168,11 +210,19 @@ class LiveNetwork:
             if n.address and time.monotonic() - seen < 15 and n.activity is not None
         }
         for event in node.activity or []:
-            peer = resolve(event.peer)
-            # Prefer the sender's observation when both ends report telemetry.
-            if not event.outbound and peer in online:
-                continue
-            src, dst = (sender, peer) if event.outbound else (peer, sender)
+            if event.peer.startswith("shard:"):
+                endpoint = event.peer.removeprefix("shard:")
+                peer = f"shard:{sender}:{endpoint}"
+                src, dst = (sender, peer) if event.outbound else (peer, sender)
+            elif event.peer.startswith("miner:"):
+                peer = f"miner:{sender}"
+                src, dst = (sender, peer) if event.outbound else (peer, sender)
+            else:
+                peer = resolve(event.peer)
+                # Prefer the sender's observation when both ends report telemetry.
+                if not event.outbound and peer in online:
+                    continue
+                src, dst = (sender, peer) if event.outbound else (peer, sender)
             self.publish(
                 {
                     "src": src,
@@ -200,7 +250,7 @@ class LiveNetwork:
                     mempool_interval = float(os.getenv("P2P_MEMPOOL_INTERVAL", "30"))
                     if not math.isfinite(mempool_interval) or mempool_interval <= 0:
                         raise ValueError("P2P_MEMPOOL_INTERVAL must be finite and positive")
-                    nodes, clients, tips, configs = {}, {}, {}, {}
+                    nodes, storages, clients, tips, configs = {}, {}, {}, {}, {}
                     for i in (1, 2):
                         seeds = list(self.seeds)
                         if i == 2:
@@ -240,8 +290,10 @@ class LiveNetwork:
                         clients[i] = rpc.NodeServiceStub(channel)
                         storage = await container.get(BlockStorage)
                         storage.on_shard_activity = partial(self.observe_shard, i)
+                        storages[i] = storage
                         nodes[i] = (store, await container.get(P2PService))
                     self.nodes = nodes
+                    self.storages = storages
                     self.clients = clients
                     self.tip_history = tips
                     for i, (store, peer) in nodes.items():
@@ -276,8 +328,11 @@ class LiveNetwork:
                 for _, peer in self.nodes.values():
                     self.registry.nodes.pop(str(peer.advertised_peer), None)
             self.nodes.clear()
+            self.storages.clear()
             self.clients.clear()
             self.miner_seen.clear()
+            self.miner_stats.clear()
+            self.shard_stats.clear()
             self.tip_history.clear()
             self.publish({"refresh": True})
             self.stack = None
@@ -299,14 +354,36 @@ class LiveNetwork:
                     }
                     for addr, s in peer.sessions.items()
                 ]
+                storage = self.storages.get(i)
+                shard_rows = await storage.shard_summary() if storage is not None else []
+                node_shard_stats = self.shard_stats.get(i, {})
+                for row in shard_rows:
+                    stats = node_shard_stats.get(row["endpoint"], {})
+                    row["writes"] = stats.get("writes", 0)
+                    row["reads"] = stats.get("reads", 0)
+                    row["last_op"] = stats.get("last_op")
+                    row["last_height"] = stats.get("last_height")
+                    row["last_at"] = stats.get("last_at")
+                miner_active = time.monotonic() - self.miner_seen.get(i, -math.inf) < 60
+                miner_info = {
+                    "endpoint": f"{HOST}:{5300 + self.offset + i}",
+                    "active": miner_active,
+                    "templates": self.miner_stats.get(i, {}).get("templates", 0),
+                    "submitted": self.miner_stats.get(i, {}).get("submitted", 0),
+                    "last_height": self.miner_stats.get(i, {}).get("last_height"),
+                    "last_at": self.miner_stats.get(i, {}).get("last_at"),
+                }
                 nodes.append(
                     {
                         "id": f"Node {i}",
+                        "index": i,
                         "address": self.address(i),
                         "grpc": f"{HOST}:{5200 + self.offset + i}",
                         "mining": f"{HOST}:{5300 + self.offset + i}",
-                        "miner_active": time.monotonic() - self.miner_seen.get(i, -math.inf) < 60,
+                        "miner_active": miner_active,
+                        "miner": miner_info,
                         "shard": f"{HOST}:{5400 + self.offset + i}",
+                        "shards": shard_rows,
                         "identity": str(peer.advertised_peer),
                         "height": height,
                         "genesis": genesis.hex(),

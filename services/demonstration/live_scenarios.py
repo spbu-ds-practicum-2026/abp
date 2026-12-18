@@ -16,53 +16,70 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/checks/scenarios")
 
 CATALOG = {
+    "1": (
+        "1. Первый перевод и повтор",
+        "Дважды запрашивает статус TxID и сверяет однократное включение перевода в канонический блок.",
+        "e2e",
+    ),
+    "2": (
+        "2. Доставка и отказ узла",
+        "Запрашивает TxID через все локальные gRPC-узлы и проверяет доставку перевода между нодами.",
+        "e2e",
+    ),
+    "2b": (
+        "2б. Потеря первой доставки",
+        "Повторяет опрос статуса до 35 секунд, чтобы подтвердить доставку при периодическом обмене мемпулами.",
+        "e2e",
+    ),
+    "3": (
+        "3. Форк и реорганизация",
+        "Проверяет историю вершин на смену канонической ветви и сверяет консенсус нод.",
+        "e2e",
+    ),
+    "4": (
+        "4. Подключение нового узла",
+        "Сверяет вершины подключённых P2P-пиров и локальных нод на совпадение цепочки.",
+        "e2e",
+    ),
+    "nodes": (
+        "Добавление и отключение нод",
+        "Проверяет состав подключённых локальных и внешних нод, общий genesis, синхронизацию вершин, балансы и шарды.",
+        "e2e",
+    ),
+    "all": (
+        "Сквозной прогон 1–4",
+        "Последовательно запускает все сценарии тест-плана на подключённых нодах реального блокчейна.",
+        "e2e",
+    ),
+    "i1": (
+        "1. Валидация данных",
+        "Читает последние блоки каждой ноды с шардов и проверяет их хеши, Proof of Work и разбор тела.",
+        "integration",
+    ),
+    "i2": (
+        "2. Равные ветви",
+        "Ищет конкурирующие вершины равной высоты в наблюдениях и сверяет текущие цепочки на общем уровне.",
+        "integration",
+    ),
+    "i3": (
+        "3. Сбой до фиксации",
+        "Сверяет канонический индекс с телами на шардах и проверяет отсутствие незавершённых записей.",
+        "integration",
+    ),
+    "i4": (
+        "4. Недостающий родитель",
+        "Проверяет связность prev_hash последних блоков относительно канонического индекса.",
+        "integration",
+    ),
+    "i5": (
+        "5. Недоступный шард",
+        "Читает текущую вершину каждой ноды с её шарда и проверяет доступность и хеш ответа.",
+        "integration",
+    ),
     "demo": (
         "Сквозной показ перевода",
         "После подтверждения отправляет тестовый перевод и ждёт его доставки, блока и чтения с шардов.",
-    ),
-    "1": (
-        "Перевод и повторное чтение",
-        "Дважды запрашивает статус TxID и сверяет включение перевода с каноническим блоком.",
-    ),
-    "2": (
-        "Доставка и доступность RPC",
-        "Запрашивает TxID через все локальные gRPC-узлы и показывает, какие из них видят перевод.",
-    ),
-    "2b": (
-        "Доставка при повторном опросе",
-        "Повторяет чтение статуса до 35 секунд, чтобы дождаться распространения перевода.",
-    ),
-    "3": (
-        "Наблюдаемая реорганизация",
-        "Ищет ранее зафиксированную вершину, которую заменил другой канонический блок.",
-    ),
-    "4": (
-        "Синхронизация подключённых пиров",
-        "Сверяет вершины активных P2P-сессий с цепочками локальных нод.",
-    ),
-    "i1": (
-        "Валидация блоков",
-        "Читает восемь последних блоков каждой ноды и сверяет их хеши, Proof of Work и разбор тела.",
-    ),
-    "i2": (
-        "Ветви равной высоты",
-        "Ищет разные вершины на одинаковой высоте и сверяет текущие цепочки на общем уровне.",
-    ),
-    "i3": (
-        "Согласованность индекса и шарда",
-        "Сверяет недавние канонические записи с телами на шардах и проверяет очередь записи.",
-    ),
-    "i4": (
-        "Связность родителей",
-        "Проверяет prev_hash восьми последних блоков относительно канонического индекса.",
-    ),
-    "i5": (
-        "Доступность шардов",
-        "Читает текущую вершину каждой ноды с её шарда и проверяет хеш ответа.",
-    ),
-    "all": (
-        "Все проверки живой сети",
-        "Последовательно запускает все десять проверок на подключённых нодах.",
+        "demo",
     ),
 }
 TX_CASES = {"1", "2", "2b", "all"}
@@ -73,7 +90,7 @@ DEMO_STEPS = (
     ("block", "Включение в общий блок"),
     ("storage", "Чтение с шардов"),
 )
-Case = Literal["1", "2", "2b", "3", "4", "i1", "i2", "i3", "i4", "i5", "all"]
+Case = Literal["1", "2", "2b", "3", "4", "nodes", "i1", "i2", "i3", "i4", "i5", "all"]
 TxID = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
@@ -105,10 +122,11 @@ class LiveScenarios:
                     "id": key,
                     "title": title,
                     "description": text,
+                    "group": group,
                     "uses_tx": key in TX_CASES,
                     "requires_confirmation": key == "demo",
                 }
-                for key, (title, text) in CATALOG.items()
+                for key, (title, text, group) in CATALOG.items()
             ],
         }
 
@@ -173,6 +191,7 @@ class LiveScenarios:
             "2b": self.retry_delivery,
             "3": self.reorg,
             "4": self.peers,
+            "nodes": self.node_membership,
             "i1": self.validate,
             "i2": self.equal,
             "i3": self.index,
@@ -535,17 +554,84 @@ class LiveScenarios:
 
     async def peers(self):
         snapshot = await self.live.snapshot()
-        synchronized = [
-            {"node": node["id"], "peer": peer["address"], "height": node["height"]}
-            for node in snapshot["nodes"]
-            for peer in node["connections"]
-            if peer["synced"] and peer["height"] == node["height"] and peer["tip"] == node["tip"]
-        ]
+        synchronized = []
+        for node in snapshot["nodes"]:
+            for peer in node["connections"]:
+                self.live.emit(node["address"], peer["address"], "hashes", node["tip"], height=node["height"])
+                if peer["synced"] and peer["height"] == node["height"] and peer["tip"] == node["tip"]:
+                    synchronized.append(
+                        {"node": node["id"], "peer": peer["address"], "height": node["height"]}
+                    )
         if synchronized:
             return result(
                 "passed", "Найдены активные пиры с совпадающими вершинами", sessions=synchronized
             )
         return result("inconclusive", "Пиры с подтверждённой общей вершиной пока не найдены")
+
+    async def node_membership(self):
+        snapshot = await self.live.snapshot()
+        local_nodes = snapshot["nodes"]
+        if len(local_nodes) < 2:
+            return result(
+                "inconclusive",
+                "Для проверки состава сети нужны минимум две запущенные локальные ноды",
+                nodes=[n["id"] for n in local_nodes],
+            )
+        for node in local_nodes:
+            for peer in node["connections"]:
+                self.live.emit(node["address"], peer["address"], "hashes", node["tip"], height=node["height"])
+        genesis_set = {node["genesis"] for node in local_nodes}
+        if len(genesis_set) > 1:
+            return result("failed", "У локальных нод различается genesis", genesis=sorted(genesis_set))
+        tips = {node["tip"] for node in local_nodes}
+        heights = {node["id"]: node["height"] for node in local_nodes}
+        addresses_match = all(
+            node["chain_addresses"] == local_nodes[0]["chain_addresses"] for node in local_nodes
+        )
+        remote_online = []
+        if self.live.registry is not None:
+            local_identities = {node["identity"] for node in local_nodes}
+            local_addrs = {node["address"] for node in local_nodes}
+            remote_online = [
+                {
+                    "id": r["id"],
+                    "address": r["address"],
+                    "height": r["height"],
+                    "tip": r["tip"],
+                }
+                for r in self.live.registry.list_nodes()
+                if r["online"]
+                and r["id"] not in local_identities
+                and r["address"] not in local_addrs
+            ]
+        active_sessions = sum(len(node["connections"]) for node in local_nodes)
+        shard_ok = True
+        async with self.live.lock:
+            for i, (store, _) in self.live.nodes.items():
+                _, height, digest = await store.canonical_summary()
+                block = await store.read_block(digest)
+                if block is None or block.block_hash != digest or block.header.height != height:
+                    shard_ok = False
+        if not shard_ok:
+            return result("failed", "Шард не подтвердил текущую вершину одной из нод", heights=heights)
+        if active_sessions == 0:
+            return result("inconclusive", "Нет активных P2P-сессий между нодами", heights=heights)
+        if len(tips) > 1 or not addresses_match:
+            return result(
+                "inconclusive",
+                "Ноды ещё синхронизируются: вершины или балансы временно различаются",
+                heights=heights,
+                tips=sorted(tips),
+                remote_peers=remote_online,
+            )
+        return result(
+            "passed",
+            f"Ноды синхронизированы: {len(local_nodes)} лок. и {len(remote_online)} внеш., общая вершина #{local_nodes[0]['height']}",
+            heights=heights,
+            tip=local_nodes[0]["tip"],
+            sessions=active_sessions,
+            remote_peers=remote_online,
+        )
 
     async def blocks(self, check, depth=8):
         rows = []

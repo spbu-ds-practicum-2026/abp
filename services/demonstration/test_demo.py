@@ -138,3 +138,58 @@ class TestConsole(unittest.IsolatedAsyncioTestCase):
             if console.task and not console.task.done():
                 await console.control("stop")
             await console.lab.close()
+
+    async def test_slowdown_and_forward_backward_stepping(self):
+        import asyncio
+        import json
+
+        from .app import Console
+
+        console = Console()
+        await console.reset()
+        stream = console.stream()
+        try:
+            await anext(stream)
+            await console.control("0.25x")
+            self.assertEqual(console.speed, 0.25)
+            await console.control("0.5x")
+            self.assertEqual(console.speed, 0.5)
+            await console.control("i2", paused=True)
+            async with asyncio.timeout(8):
+                while len(console.events) < 1:
+                    await anext(stream)
+                await console.control("next")
+                while len(console.events) < 2:
+                    await anext(stream)
+                await console.control("next")
+                while len(console.events) < 3:
+                    await anext(stream)
+                self.assertEqual(console.cursor, 2)
+                await console.control("prev")
+                self.assertEqual(console.cursor, 1)
+                frame = json.loads((await anext(stream)).removeprefix("data: "))
+                self.assertEqual(frame["stepIndex"], 1)
+                self.assertFalse(frame["atLatest"])
+                self.assertEqual(frame["activeEvent"]["op"], console.events[1]["op"])
+                await console.control("next")
+                self.assertEqual(console.cursor, 2)
+                self.assertEqual(len(console.events), 3)
+                await console.control("8x")
+                await console.control("resume")
+                await console.task
+                self.assertEqual(console.status, "passed")
+                total = len(console.events)
+                self.assertGreater(total, 5)
+                await console.control("goto", step=0)
+                self.assertEqual(console.cursor, 0)
+                self.assertEqual(console.current_state(), console.snapshots[0])
+                await console.control("next")
+                self.assertEqual(console.cursor, 1)
+                await console.control("prev")
+                self.assertEqual(console.cursor, 0)
+        finally:
+            await stream.aclose()
+            if console.task and not console.task.done():
+                await console.control("stop")
+            if console.lab is not None:
+                await console.lab.close()

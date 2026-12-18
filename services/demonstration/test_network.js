@@ -25,14 +25,43 @@ test("show active telemetry peers even without local nodes", async () => {
   assert.equal(liveGraph({nodes: []}, [{...reports[0], online: false}]).items.length, 0);
 });
 
-test("include local storage and only link a miner after observed activity", async () => {
-  const { liveGraph } = await models;
-  const node = {id: "A", address: "a", connections: [], mining: "m", shard: "s"};
-  const ready = liveGraph({nodes: [node]}, [], "wallet");
-  assert.deepEqual(ready.items.map(item => item.type), ["node", "client", "shard"]);
-  assert.deepEqual(ready.links.map(link => link.type), ["shard", "client"]);
-  const active = liveGraph({nodes: [{...node, miner_active: true}]}, []);
-  assert.deepEqual(active.links.map(link => link.type), ["shard", "miner"]);
+test("include local storage and miners with active/idle state and remote telemetry components", async () => {
+  const { liveGraph, graphPositions } = await models;
+  const node = {
+    id: "A",
+    address: "a",
+    connections: [],
+    mining: "m",
+    shard: "s",
+    shards: [{ endpoint: "s", segments: ["0–1023"], blocks: 3, writes: 3, reads: 1, last_op: "PutBlock", last_height: 2 }],
+  };
+  const ready = liveGraph({ nodes: [node] }, [], "wallet");
+  assert.deepEqual(ready.items.map(item => item.type), ["node", "client", "shard", "miner"]);
+  assert.deepEqual(ready.links.map(link => link.type), ["shard", "miner", "client"]);
+  assert.equal(ready.items.find(item => item.type === "miner").idle, true);
+  assert.match(ready.items.find(item => item.type === "shard").note, /Блоков: 3/);
+
+  const active = liveGraph({
+    nodes: [{ ...node, miner_active: true, miner: { endpoint: "m", active: true, submitted: 2, last_height: 5 } }],
+  }, [
+    {
+      id: "Remote",
+      address: "r",
+      online: true,
+      shards: [{ endpoint: "rs", segments: ["0–1023"], blocks: 4 }],
+      miner: { active: true, submitted: 1, last_height: 4 },
+    },
+  ]);
+  const localMiner = active.items.find(item => item.id === "miner:1");
+  assert.equal(localMiner.idle, false);
+  assert.match(localMiner.note, /#5/);
+  assert.ok(active.items.some(item => item.id === "shard:r:rs"));
+  assert.ok(active.items.some(item => item.id === "miner:r"));
+
+  const pos = graphPositions(active.items, false);
+  assert.ok(pos.get("miner:1").y < pos.get("a").y);
+  assert.ok(pos.get("shard:1").y > pos.get("a").y);
+  assert.equal(pos.get("miner:1").x, pos.get("a").x);
 });
 
 test("visual activity distinguishes payloads and leaves heartbeat traffic quiet", async () => {

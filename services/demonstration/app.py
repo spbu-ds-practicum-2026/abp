@@ -29,19 +29,24 @@ from .telemetry import Registry, router
 
 REMOTE = "node.pmwallet.m-xim.ru:443"
 CASES = {"1", "2", "2b", "3", "4", "all", "nodes", "i1", "i2", "i3", "i4", "i5"}
+SPEEDS = {"0.25x": 0.25, "0.5x": 0.5, "1x": 1, "2x": 2, "4x": 4, "8x": 8}
 
 
 class Console:
     def __init__(self, *, automatic=False):
         self.automatic = automatic
         self.listeners = set()
-        self.speed = 4 if automatic else 1
+        self.speed: float = 4 if automatic else 1
         self.task = None
         self.lab = None
         self.gate = asyncio.Event()
         self.gate.set()
+        self.pace_changed = asyncio.Event()
         self.step = False
         self.events = []
+        self.snapshots = []
+        self.initial_state = {}
+        self.cursor = -1
         self.case = ""
         self.status = "ready"
         self.state = {}
@@ -50,14 +55,38 @@ class Console:
         for listener in self.listeners:
             listener.set()
 
+    def current_state(self):
+        if 0 <= self.cursor < len(self.snapshots):
+            return self.snapshots[self.cursor]
+        if self.cursor == -1 and self.initial_state:
+            return self.initial_state
+        return self.state
+
     async def reset(self):
         self.lab = Scenarios(self.record)
         await self.lab.setup()
         self.state = self.lab.snapshot()
+        self.initial_state = self.state
         self.events = []
+        self.snapshots = []
+        self.cursor = -1
         self.status = "ready"
         self.case = ""
         self.publish()
+
+    async def _pace(self):
+        if self.lab.fast or not self.gate.is_set() or self.step:
+            return
+        started = time.monotonic()
+        while self.gate.is_set() and not self.step:
+            remaining = (0.95 / self.speed) - (time.monotonic() - started)
+            if remaining <= 0:
+                return
+            self.pace_changed.clear()
+            try:
+                await asyncio.wait_for(self.pace_changed.wait(), min(remaining, 0.25))
+            except TimeoutError:
+                pass
 
     async def record(self, src, dst, op, text, kind, data):
         state = await asyncio.to_thread(self.lab.snapshot)
@@ -72,10 +101,11 @@ class Console:
                 "time": time.time(),
             }
         )
+        self.snapshots.append(state)
         self.state = state
+        self.cursor = len(self.events) - 1
         self.publish()
-        if not self.lab.fast:
-            await asyncio.sleep(0.95 / self.speed)
+        await self._pace()
         await self.gate.wait()
         if self.step:
             self.step = False
@@ -105,10 +135,12 @@ class Console:
                     "time": time.time(),
                 }
             )
+            self.snapshots.append(self.state)
+            self.cursor = len(self.events) - 1
         finally:
             self.publish()
 
-    async def control(self, action, *, paused=False):
+    async def control(self, action, *, paused=False, step: int | None = None):
         busy = self.task and not self.task.done()
         if self.automatic and action not in CASES | {"stop", "reset"}:
             raise HTTPException(400, "Автоматический прогон выполняется без пошагового управления")
@@ -122,21 +154,60 @@ class Console:
             self.step = False
             self.status = "running"
             self.events = []
+            self.snapshots = []
+            self.initial_state = {}
+            self.cursor = -1
             self.case = action
             self.state = {}
+            self.pace_changed.set()
             self.task = asyncio.create_task(self.execute(action))
-        elif action in ("pause", "resume", "step") and busy:
-            self.step = action == "step"
-            if action == "pause":
+        elif action == "pause" and busy:
+            self.step = False
+            self.gate.clear()
+            self.pace_changed.set()
+        elif action == "resume" and busy:
+            self.cursor = len(self.events) - 1
+            self.step = False
+            self.gate.set()
+            self.pace_changed.set()
+        elif action == "prev":
+            if not self.events:
+                raise HTTPException(400, "Нет записанных шагов")
+            if busy:
+                self.step = False
                 self.gate.clear()
-            else:
+                self.pace_changed.set()
+            if self.cursor > 0:
+                self.cursor -= 1
+        elif action in ("step", "next"):
+            if self.events and self.cursor < len(self.events) - 1:
+                if busy:
+                    self.step = False
+                    self.gate.clear()
+                    self.pace_changed.set()
+                self.cursor += 1
+            elif busy:
+                self.step = True
                 self.gate.set()
+                self.pace_changed.set()
+            elif not self.events:
+                raise HTTPException(400, "Команда недоступна")
+        elif action == "goto":
+            if step is None or not (0 <= step < len(self.events)):
+                raise HTTPException(400, "Неверный номер шага")
+            if busy:
+                self.step = False
+                self.gate.clear()
+                self.pace_changed.set()
+            self.cursor = step
         elif action == "stop" and busy:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
             self.status = "stopped"
-        elif action in ("1x", "2x", "4x", "8x"):
-            self.speed = int(action[0])
+            self.pace_changed.set()
+        elif action in SPEEDS:
+            self.speed = SPEEDS[action]
+            self.pace_changed.set()
         else:
             raise HTTPException(400, "Команда недоступна")
         self.publish()
@@ -165,12 +236,17 @@ class Console:
                 if reset:
                     sent = self.events
                     cursor = 0
+                active_event = sent[self.cursor] if 0 <= self.cursor < len(sent) else None
                 frame = {
-                    "state": self.state,
+                    "state": self.current_state(),
                     "status": self.status,
                     "case": self.case,
                     "paused": not self.gate.is_set() or self.step,
                     "speed": self.speed,
+                    "stepIndex": self.cursor,
+                    "totalSteps": len(sent),
+                    "atLatest": self.cursor >= len(sent) - 1,
+                    "activeEvent": active_event,
                     "reset": reset,
                     "events": sent[cursor:],
                 }
@@ -269,10 +345,16 @@ async def events(mode: PlanMode = "guided"):
 
 
 @app.post("/api/control/{action}")
-async def control(action: str, request: Request, mode: PlanMode = "guided", paused: bool = False):
+async def control(
+    action: str,
+    request: Request,
+    mode: PlanMode = "guided",
+    paused: bool = False,
+    step: int | None = None,
+):
     if request.headers.get("x-pm-demo") != "1":
         raise HTTPException(403)
-    await plan_console(mode).control(action, paused=paused)
+    await plan_console(mode).control(action, paused=paused, step=step)
     return {"ok": True}
 
 
