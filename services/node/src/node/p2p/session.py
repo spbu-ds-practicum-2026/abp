@@ -77,9 +77,11 @@ class Session(Link):
         service: P2PService,
         outgoing: bool,
         remote_interval: float | None,
+        peer: PeerAddress,
     ):
         super().__init__(reader, writer)
         self.service = service
+        self.peer = str(peer)
         self.remote_interval = remote_interval
         self._pull_pending = False
         self._last_inventory = asyncio.get_running_loop().time()
@@ -93,6 +95,34 @@ class Session(Link):
         self._pong = asyncio.Event()
         self._sequence = 0
         self._sync_pending = False
+
+    def observe(self, outbound: bool, kind: object, ref: str | None = None) -> None:
+        # No peer-controlled payloads, signatures or arbitrary labels in telemetry.
+        if kind not in (
+            "heartbeat",
+            "heartbeat_ack",
+            "NewPeer",
+            "MempoolInv",
+            "GetMempool",
+            "GetTxs",
+            "Txs",
+            "push_tx",
+            "push_block",
+            "peers",
+            "hashes",
+            "block",
+            "get_blocks",
+            "transaction",
+            "inventory",
+            "connected",
+            "disconnected",
+        ):
+            kind = "reply" if kind is None else "unknown"
+        self.service.emit_activity(self.peer, outbound, str(kind), ref)
+
+    async def _send(self, message: Message, ref: str | None = None) -> None:
+        await send(self.writer, message)
+        self.observe(True, message.get("type"), ref)
 
     @staticmethod
     def _key(item: Block | Transaction) -> str:
@@ -130,7 +160,7 @@ class Session(Link):
             offset = 0
             while True:
                 ids = await self.service.store.pending_transaction_ids(offset, INVENTORY_PAGE_SIZE)
-                await send(self.writer, {"type": "MempoolInv", "ids": ids})
+                await self._send({"type": "MempoolInv", "ids": ids})
                 log.debug("MempoolInv", peer=self.writer.get_extra_info("peername"), ids=ids)
                 if len(ids) < INVENTORY_PAGE_SIZE:
                     break
@@ -155,7 +185,7 @@ class Session(Link):
             )
         self._response = asyncio.get_running_loop().create_future()
         try:
-            await send(self.writer, message)
+            await self._send(message)
             return await asyncio.wait_for(self._response, IO_TIMEOUT)
         finally:
             self._response = None
@@ -164,10 +194,10 @@ class Session(Link):
         while True:
             item = await self._outbox.get()
             if isinstance(item, dict):
-                await send(self.writer, item)
+                await self._send(item)
                 continue
             kind = "push_block" if isinstance(item, Block) else "push_tx"
-            await send(self.writer, {"type": kind, "data": json.loads(item.to_bytes())})
+            await self._send({"type": kind, "data": json.loads(item.to_bytes())}, self._key(item))
 
     async def _heartbeat(self) -> None:
         while True:
@@ -175,8 +205,7 @@ class Session(Link):
             _, height, tip = await self.service.store.canonical_summary()
             self._sequence += 1
             self._pong.clear()
-            await send(
-                self.writer,
+            await self._send(
                 {"type": "heartbeat", "seq": self._sequence, "height": height, "tip": tip.hex()},
             )
             await asyncio.wait_for(self._pong.wait(), IO_TIMEOUT)
@@ -192,6 +221,10 @@ class Session(Link):
         while True:
             msg = await receive(self.reader)
             kind = msg.get("type")
+            if kind not in ("push_tx", "push_block"):
+                self.observe(
+                    False, kind if kind not in ("connected", "disconnected") else "unknown"
+                )
             if "type" not in msg or msg.get("reply") is True:
                 if self._response is None or self._response.done():
                     raise ProtocolError("Unexpected reply")
@@ -211,7 +244,7 @@ class Session(Link):
                 ):
                     raise ProtocolError("Invalid heartbeat tip")
                 self.remote_height, self.remote_tip = height, tip
-                await send(self.writer, {"type": "heartbeat_ack", "seq": seq})
+                await self._send({"type": "heartbeat_ack", "seq": seq})
                 self._schedule_sync(height)
             elif kind == "heartbeat_ack":
                 if type(msg.get("seq")) is int and msg["seq"] == self._sequence:
@@ -232,7 +265,7 @@ class Session(Link):
                     raise ProtocolError("Peer backlog exceeded")
                 self._inbox.put_nowait(msg)
             else:
-                await send(self.writer, await self.service._respond(msg))
+                await self._send(await self.service._respond(msg))
 
     async def _work(self) -> None:
         while True:
@@ -247,12 +280,14 @@ class Session(Link):
                 await self.service.consume_inventory(self, msg["ids"])
             elif msg["type"] == "push_tx":
                 tx = Transaction.from_dict(msg.get("data"))
+                self.observe(False, "push_tx", tx.tx_id)
                 self.seen(tx)
                 # Conflicting spends can be valid on different branches.
                 with suppress(ValueError):
                     await self.service.store.submit_transaction(tx)
             else:
                 block = Block.from_bytes(json.dumps(msg.get("data")).encode())
+                self.observe(False, "push_block", block.block_hash.hex())
                 await self.service._accept_block(self, block)
 
     async def run(self, height: int) -> None:

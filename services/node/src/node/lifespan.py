@@ -1,4 +1,3 @@
-import asyncio
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
@@ -13,7 +12,7 @@ from node.grpc.server import NodeGrpcServer
 from node.grpc.service import NodeService
 from node.p2p.service import P2PService
 from node.store import NodeStore
-from node.telemetry import report_nodes
+from node.telemetry import TelemetryService
 
 grpc_log = structlog.get_logger("node.grpc")
 node_log = structlog.get_logger("node")
@@ -45,15 +44,9 @@ async def node_lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 if config.p2p_port:
                     p2p = await container.get(P2PService)
                     node_log.info("P2P listening", address=f"{config.p2p_host}:{config.p2p_port}")
-                reporter = None
                 if config.telemetry_url:
                     store = await container.get(NodeStore)
-                    reporter = asyncio.create_task(report_nodes(config, store, p2p))
-                try:
-                    yield
-                finally:
-                    if reporter:
-                        reporter.cancel()
-                        await asyncio.gather(reporter, return_exceptions=True)
+                    await stack.enter_async_context(TelemetryService(config, store, p2p))
+                yield
         finally:
             node_log.info("node stopping")
