@@ -1,0 +1,22 @@
+name: pmwallet-demo
+services:
+  demonstration:
+    build:
+      context: .
+      target: demonstration
+    restart: unless-stopped
+    environment:
+      DEMO_DOMAIN: ${DEMO_DOMAIN:-obs.pmwallet.m-xim.ru}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:?Set a dashboard password}
+      TELEMETRY_TOKEN: ${TELEMETRY_TOKEN:?Set a separate telemetry token}
+    ports:
+      - "127.0.0.1:${DEMO_PUBLISH_PORT:-8787}:8787"
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8787/health', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s

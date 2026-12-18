@@ -24,3 +24,8 @@
 services/node/src/node/grpc/generated/
 services/shard/src/shard/generated/**/*_pb2*.py
 **/__pycache__/
+!services/demonstration/
+!services/demonstration/*.py
+!services/demonstration/static/
+!services/demonstration/static/**
+services/demonstration/test_*.py
