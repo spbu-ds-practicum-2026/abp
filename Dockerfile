@@ -85,7 +85,7 @@ FROM runtime AS obs
 COPY --from=install-obs /opt/venv /opt/venv
 COPY --from=build-obs-ui /app/services/obs/frontend/dist/ /app/services/obs/frontend/dist/
 WORKDIR /app
-ENV DEMO_HOST=0.0.0.0 DEMO_PORT=8787 PYTHONDONTWRITEBYTECODE=1 OBS_FRONTEND_DIST=/app/services/obs/frontend/dist
+ENV DEMO_HOST=0.0.0.0 PYTHONDONTWRITEBYTECODE=1 OBS_FRONTEND_DIST=/app/services/obs/frontend/dist
 EXPOSE 8787
 CMD ["python", "-m", "obs"]
 

@@ -1,4 +1,3 @@
-database_path = "database.db"
 local_shard_port = 0
 mining_host = "0.0.0.0"
 
