@@ -9,8 +9,10 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import structlog
 
 from node.config import NodeConfig
+from node.grpc.mining_service import MiningService
 from node.p2p.address import MAX_PEERS
 from node.p2p.service import P2PService
+from node.storage.blocks import BlockStorage
 from node.store import NodeStore
 
 log = structlog.get_logger("node.telemetry")
@@ -51,10 +53,21 @@ class TelemetryService:
     when the buffer is full; an ambiguous HTTP failure may cause a duplicate batch.
     """
 
-    def __init__(self, config: NodeConfig, store: NodeStore, p2p: P2PService | None, *, sink=None):
+    def __init__(
+        self,
+        config: NodeConfig,
+        store: NodeStore,
+        p2p: P2PService | None,
+        *,
+        sink=None,
+        storage: BlockStorage | None = None,
+        mining: MiningService | None = None,
+    ):
         self.config = config
         self.store = store
         self.p2p = p2p
+        self.storage = storage
+        self.mining = mining
         self.sink = (
             sink
             if sink is not None
@@ -68,6 +81,15 @@ class TelemetryService:
         self.ready = asyncio.Event()
         self.task: asyncio.Task | None = None
         self._unsubscribe = None
+        self._prev_shard_cb = None
+        self._prev_mining_cb = None
+        self._shard_stats: dict[str, dict] = {}
+        self._miner_stats = {
+            "last_seen": float("-inf"),
+            "templates": 0,
+            "submitted": 0,
+            "last_height": None,
+        }
 
     def observe(self, peer, outbound, kind, ref):
         self.activity.append(
@@ -81,17 +103,56 @@ class TelemetryService:
         )
         self.ready.set()
 
+    def _observe_shard(self, endpoint: str, kind: str, height: int, ref: str) -> None:
+        stats = self._shard_stats.setdefault(
+            endpoint, {"writes": 0, "reads": 0, "last_op": None, "last_height": None}
+        )
+        if kind == "PutBlock":
+            stats["writes"] += 1
+        elif kind == "GetBlock":
+            stats["reads"] += 1
+        stats["last_op"] = kind
+        stats["last_height"] = height
+        self.observe(f"shard:{endpoint}", kind == "PutBlock", kind, ref)
+        if self._prev_shard_cb is not None:
+            self._prev_shard_cb(endpoint, kind, height, ref)
+
+    def _observe_mining(
+        self, miner_address: str, kind: str, height: int, ref: str | None
+    ) -> None:
+        self._miner_stats["last_seen"] = time.monotonic()
+        self._miner_stats["last_height"] = height
+        if kind == "GetBlockTemplate":
+            self._miner_stats["templates"] += 1
+        elif kind == "SubmitBlock":
+            self._miner_stats["submitted"] += 1
+        self.observe(f"miner:{self.node_id}", kind == "GetBlockTemplate", kind, ref)
+        if self._prev_mining_cb is not None:
+            self._prev_mining_cb(miner_address, kind, height, ref)
+
     async def start(self):
         if self.task is not None:
             raise RuntimeError("Telemetry service is already running")
         if self.p2p:
             self._unsubscribe = self.p2p.subscribe_activity(self.observe)
+        if self.storage is not None:
+            self._prev_shard_cb = self.storage.on_shard_activity
+            self.storage.on_shard_activity = self._observe_shard
+        if self.mining is not None:
+            self._prev_mining_cb = self.mining.on_mining_activity
+            self.mining.on_mining_activity = self._observe_mining
         self.task = asyncio.create_task(self._run(), name="node-telemetry")
 
     async def close(self):
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
+        if self.storage is not None and self.storage.on_shard_activity == self._observe_shard:
+            self.storage.on_shard_activity = self._prev_shard_cb
+            self._prev_shard_cb = None
+        if self.mining is not None and self.mining.on_mining_activity == self._observe_mining:
+            self.mining.on_mining_activity = self._prev_mining_cb
+            self._prev_mining_cb = None
         task, self.task = self.task, None
         if task is not None:
             task.cancel()
@@ -110,7 +171,7 @@ class TelemetryService:
         if self.p2p:
             peers = sorted(map(str, self.p2p.sessions))
             peers.extend(sorted(map(str, self.p2p.peers.difference(self.p2p.sessions))))
-        return {
+        snapshot = {
             "activity": batch,
             "id": self.node_id,
             "address": self.address,
@@ -121,6 +182,23 @@ class TelemetryService:
             "peers": peers[:MAX_PEERS],
             "sessions": sorted(map(str, self.p2p.sessions))[:MAX_PEERS] if self.p2p else [],
         }
+        if self.storage is not None:
+            rows = await self.storage.shard_summary()
+            for row in rows:
+                stats = self._shard_stats.get(row["endpoint"], {})
+                row["writes"] = stats.get("writes", 0)
+                row["reads"] = stats.get("reads", 0)
+                row["last_op"] = stats.get("last_op")
+                row["last_height"] = stats.get("last_height")
+            snapshot["shards"] = rows
+        if self.mining is not None:
+            snapshot["miner"] = {
+                "active": time.monotonic() - self._miner_stats["last_seen"] < 60,
+                "templates": self._miner_stats["templates"],
+                "submitted": self._miner_stats["submitted"],
+                "last_height": self._miner_stats["last_height"],
+            }
+        return snapshot
 
     async def _run(self):
         failed = False

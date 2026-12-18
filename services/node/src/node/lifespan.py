@@ -11,6 +11,7 @@ from node.grpc.mining_service import MiningService
 from node.grpc.server import NodeGrpcServer
 from node.grpc.service import NodeService
 from node.p2p.service import P2PService
+from node.storage.blocks import BlockStorage
 from node.store import NodeStore
 from node.telemetry import TelemetryService
 
@@ -46,7 +47,12 @@ async def node_lifespan(_app: FastAPI) -> AsyncIterator[None]:
                     node_log.info("P2P listening", address=f"{config.p2p_host}:{config.p2p_port}")
                 if config.telemetry_url:
                     store = await container.get(NodeStore)
-                    await stack.enter_async_context(TelemetryService(config, store, p2p))
+                    storage = await container.get(BlockStorage)
+                    await stack.enter_async_context(
+                        TelemetryService(
+                            config, store, p2p, storage=storage, mining=mining_service
+                        )
+                    )
                 yield
         finally:
             node_log.info("node stopping")

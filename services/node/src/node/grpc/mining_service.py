@@ -1,5 +1,6 @@
 import asyncio
 import re
+from collections.abc import Callable
 
 import grpc
 import structlog
@@ -28,6 +29,7 @@ class MiningService(MiningServiceBase):
     def __init__(self, store: NodeStore) -> None:
         self._store = store
         self._miner = Miner()
+        self.on_mining_activity: Callable[[str, str, int, str | None], None] | None = None
 
     def _template_payload(
         self, parent: Block, transactions: tuple[Transaction, ...], address: str
@@ -66,6 +68,13 @@ class MiningService(MiningServiceBase):
             except ValueError as error:
                 raise GRPCError(Status.RESOURCE_EXHAUSTED, str(error)) from error
             if (await self._store.get_tip_header()).block_hash == parent.block_hash:
+                if self.on_mining_activity:
+                    self.on_mining_activity(
+                        message.miner_address,
+                        "GetBlockTemplate",
+                        parent.header.height + 1,
+                        parent.block_hash.hex(),
+                    )
                 return GetBlockTemplateResponse(block=payload)
 
     async def wait_for_tip(self, message: WaitForTipRequest) -> WaitForTipResponse:
@@ -91,6 +100,15 @@ class MiningService(MiningServiceBase):
             raise
         except ValueError as error:
             raise GRPCError(Status.INVALID_ARGUMENT, str(error)) from error
+        if self.on_mining_activity:
+            miner_address = (
+                block.transactions[0].outputs[0].recipient
+                if block.transactions and block.transactions[0].outputs
+                else ""
+            )
+            self.on_mining_activity(
+                miner_address, "SubmitBlock", block.header.height, block.block_hash.hex()
+            )
         if canonical:
             log.info(
                 "Mined block accepted",
