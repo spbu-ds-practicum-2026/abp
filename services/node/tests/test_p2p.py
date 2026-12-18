@@ -33,6 +33,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
                 "P2P_ADVERTISE": "NODE.example.com",
                 "P2P_SEEDS": "node.example.com:7000, bootstrap, [2001:0DB8::1]:7200, bootstrap:7000",
                 "P2P_INTERVAL": "0.5",
+                "P2P_MEMPOOL_INTERVAL": "12",
             },
             clear=True,
         ):
@@ -44,6 +45,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(PeerAddress.parse("[2001:db8::1]", 7000)), "[2001:db8::1]:7000")
         self.assertEqual(PeerAddress.parse("::1", 7000), PeerAddress("::1", 7000))
         self.assertEqual(config.p2p_interval, 0.5)
+        self.assertEqual(config.p2p_mempool_interval, 12)
 
     def test_dature_rejects_invalid_settings(self):
         env = {"P2P_PORT": "6001", "P2P_ADVERTISE": "node"}
@@ -63,6 +65,8 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             ("P2P_SEEDS", ",".join(f"peer-{i}" for i in range(MAX_PEERS + 1))),
             ("P2P_INTERVAL", "0"),
             ("P2P_INTERVAL", "inf"),
+            ("P2P_MEMPOOL_INTERVAL", "0"),
+            ("P2P_MEMPOOL_INTERVAL", "nan"),
             ("GENESIS_DIFFICULTY_BITS", "257"),
             ("ALLOCATION_FILE", " "),
             ("LOG__LEVEL", "invalid"),
@@ -246,3 +250,283 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await store.accept_peer_block(block)
         self.assertIsNone(await store.read_block(block.block_hash))
+
+    async def connect_stream(self, pa, pb):
+        pb.peers.add(pa.advertised_peer)
+
+        async def synced():
+            return all(
+                other.advertised_peer in peer.sessions
+                and not peer.sessions[other.advertised_peer]._sync_pending
+                for peer, other in ((pa, pb), (pb, pa))
+            )
+
+        await self.until(synced)
+        return pa.sessions[pb.advertised_peer]
+
+    @staticmethod
+    def without_discovery(respond):
+        async def filtered(request):
+            if request["type"] == "peers":
+                return {"peers": []}
+            return await respond(request)
+
+        return filtered
+
+    async def test_broadcast_without_polling_and_no_echo(self):
+        a, pa = await self.node("sender")
+        b, pb = await self.node("relay")
+        c, pc = await self.node("receiver")
+        # No automatic discovery of a shortcut from A to C.
+        with (
+            patch.object(pb, "_respond", side_effect=self.without_discovery(pb._respond)),
+            patch.object(pb, "_announce_peer"),
+        ):
+            await self.connect_stream(pa, pb)
+            await self.connect_stream(pb, pc)
+
+        events = []
+        for name, store in (("a", a), ("b", b), ("c", c)):
+            self.addCleanup(store.subscribe(lambda item, n=name: events.append((n, item))))
+        with (
+            patch.object(pa, "synchronize"),
+            patch.object(pb, "synchronize"),
+            patch.object(pc, "synchronize"),
+        ):
+            unsigned = await a.prepare_transaction(self.public, "ab" * 32, 20)
+            tx = replace(
+                unsigned,
+                inputs=tuple(
+                    replace(i, signature=self.key.sign(unsigned.signing_bytes()))
+                    for i in unsigned.inputs
+                ),
+            )
+            await a.submit_transaction(tx)
+            await a.submit_transaction(tx)
+            await self.until(lambda: c.pending_transaction(tx.tx_id))
+            self.assertEqual([n for n, t in events if t == tx], ["a", "b", "c"])
+            block = Miner().build_next_block(await c.get_tip_block(), (tx,), "cd" * 32)
+            self.assertTrue(await c.submit_mined_block(block))
+
+            async def arrived():
+                return (await a.get_tip_header()).block_hash == block.block_hash
+
+            await self.until(arrived)
+            self.assertEqual([n for n, t in events if isinstance(t, Block)], ["c", "b", "a"])
+            self.assertEqual((await b.get_balance(bytes.fromhex("ab" * 32)))[0], 20)
+
+    async def missed_transaction(self, store):
+        unsigned = await store.prepare_transaction(self.public, "ab" * 32, 20)
+        tx = replace(
+            unsigned,
+            inputs=tuple(
+                replace(i, signature=self.key.sign(unsigned.signing_bytes()))
+                for i in unsigned.inputs
+            ),
+        )
+        with patch.object(store, "_publish"):
+            await store.submit_transaction(tx)
+        return tx
+
+    async def test_new_peer_hint_connects_without_peer_poll(self):
+        _, pa = await self.node("n1")
+        _, pb = await self.node("n2")
+        _, pc = await self.node("n3")
+        await self.connect_stream(pb, pa)
+        with patch.object(pb, "_respond", side_effect=self.without_discovery(pb._respond)):
+            await self.connect_stream(pb, pc)
+
+            async def connected():
+                return pc.advertised_peer in pa.sessions and pa.advertised_peer in pc.sessions
+
+            await self.until(connected)
+            self.assertIn(pc.advertised_peer, await pa.store.get_known_peers())
+
+    async def test_periodic_inventory_repairs_missed_broadcast(self):
+        a, pa = await self.node("n3")
+        b, pb = await self.node("n1")
+        interval = float(os.environ.get("TEST_MEMPOOL_INTERVAL", "0.6"))
+        pa.mempool_interval = interval
+        pb.mempool_interval = interval * 2
+        session = await self.connect_stream(pa, pb)
+        messages = []
+
+        async def trace(writer, msg):
+            if msg.get("type") in ("MempoolInv", "GetTxs", "Txs", "GetMempool", "inventory"):
+                messages.append(json.loads(json.dumps(msg)))
+            await send(writer, msg)
+
+        with patch("node.p2p.session.send", side_effect=trace):
+            tx = await self.missed_transaction(a)
+            await asyncio.sleep(0.18)
+            self.assertIsNone(await b.pending_transaction(tx.tx_id))
+            async with asyncio.timeout(interval + 5):
+                while not await b.pending_transaction(tx.tx_id):
+                    await asyncio.sleep(0.05)
+            self.assertEqual([m["type"] for m in messages], ["MempoolInv", "GetTxs", "Txs"])
+            self.assertEqual(messages[0]["ids"], [tx.tx_id])
+            self.assertEqual(messages[1]["id"], tx.tx_id)
+            self.assertIs(session, pa.sessions[pb.advertised_peer])
+
+    async def test_legacy_stream_keeps_polling(self):
+        a, pa = await self.node("legacy")
+        b, pb = await self.node("current")
+
+        async def legacy(writer, msg):
+            await send(writer, {k: v for k, v in msg.items() if k != "mempool_interval"})
+
+        with patch("node.p2p.service.send", side_effect=legacy):
+            session = await self.connect_stream(pa, pb)
+            self.assertIsNone(session.remote_interval)
+            tx = await self.missed_transaction(a)
+            await self.until(lambda: b.pending_transaction(tx.tx_id))
+            self.assertIs(session, pa.sessions[pb.advertised_peer])
+
+    async def test_initial_sync_pulls_preexisting_transaction(self):
+        a, pa = await self.node("sender")
+        b, pb = await self.node("empty")
+        tx = await self.missed_transaction(a)
+        await self.connect_stream(pa, pb)
+        self.assertEqual(await b.pending_transaction(tx.tx_id), tx)
+
+    async def test_explicit_pull_on_existing_connection(self):
+        a, pa = await self.node("n3")
+        b, pb = await self.node("n1")
+        await self.connect_stream(pa, pb)
+        session = pb.sessions[pa.advertised_peer]
+        tx = await self.missed_transaction(a)
+        with patch.object(pa, "_respond", wraps=pa._respond) as respond:
+            session.request_mempool()
+            session.request_mempool()
+            await self.until(lambda: b.pending_transaction(tx.tx_id))
+            requests = [call.args[0]["type"] for call in respond.await_args_list]
+            self.assertEqual(requests.count("GetMempool"), 1)
+            self.assertEqual(requests.count("GetTxs"), 1)
+
+    async def test_pull_after_two_missed_announcements(self):
+        a, pa = await self.node("n3")
+        b, pb = await self.node("n1")
+        pa.mempool_interval = 0.35
+        session = await self.connect_stream(pa, pb)
+
+        async def drop(writer, msg):
+            if msg.get("type") != "MempoolInv" or msg.get("reply"):
+                await send(writer, msg)
+
+        with (
+            patch("node.p2p.session.send", side_effect=drop),
+            patch.object(pa, "_respond", wraps=pa._respond) as respond,
+        ):
+            tx = await self.missed_transaction(a)
+            await asyncio.sleep(0.4)
+            self.assertIsNone(await b.pending_transaction(tx.tx_id))
+            await self.until(lambda: b.pending_transaction(tx.tx_id))
+            self.assertIn("GetMempool", [call.args[0]["type"] for call in respond.await_args_list])
+            self.assertIs(session, pa.sessions[pb.advertised_peer])
+
+    async def test_heartbeat_catches_missed_push_without_reconnecting(self):
+        a, pa = await self.node("sender")
+        b, pb = await self.node("receiver")
+        session = await self.connect_stream(pa, pb)
+        block = Miner().build_next_block(await a.get_tip_block(), (), "aa" * 32)
+        with patch.object(a, "_publish"):
+            await a.submit_mined_block(block)
+
+        async def arrived():
+            return (await b.get_tip_header()).block_hash == block.block_hash
+
+        await self.until(arrived)
+        self.assertIs(pa.sessions[pb.advertised_peer], session)
+        session.writer.close()
+
+        async def reconnected():
+            current = pa.sessions.get(pb.advertised_peer)
+            return current and current is not session
+
+        await self.until(reconnected)
+
+    async def test_child_push_requests_exact_parent_before_commit(self):
+        a, pa = await self.node("sender")
+        b, pb = await self.node("receiver")
+        await self.connect_stream(pa, pb)
+        first = Miner().build_next_block(await a.get_tip_block(), (), "aa" * 32)
+        second = Miner().build_next_block(first, (), "aa" * 32)
+        requested = asyncio.Event()
+        release = asyncio.Event()
+        original = pa._respond
+
+        async def respond(request):
+            if request["type"] == "get_blocks":
+                self.assertEqual(request["hash"], first.block_hash.hex())
+                requested.set()
+                await release.wait()
+            return await original(request)
+
+        with patch.object(pb, "synchronize"), patch.object(pa, "_respond", side_effect=respond):
+            with patch.object(a, "_publish"):
+                await a.submit_mined_block(first)
+            await a.submit_mined_block(second)
+            await asyncio.wait_for(requested.wait(), 3)
+            self.assertEqual((await b.get_tip_header()).height, 0)
+            self.assertFalse(await b.has_block(second.block_hash))
+            release.set()
+
+            async def arrived():
+                return (await b.get_tip_header()).block_hash == second.block_hash
+
+            await self.until(arrived)
+            self.assertEqual((await b.get_balance(bytes.fromhex("aa" * 32)))[0], 100)
+
+    async def test_heartbeat_timeout_even_when_other_messages_arrive(self):
+        _, pa = await self.node("a")
+        _, pb = await self.node("b")
+        session = await self.connect_stream(pa, pb)
+        opposite = pb.sessions[pa.advertised_peer]
+        dropped = asyncio.Event()
+
+        async def skip_ack(writer, message):
+            if writer is opposite.writer and message.get("type") == "heartbeat_ack":
+                dropped.set()
+                return
+            await send(writer, message)
+
+        async def changed():
+            return pa.sessions.get(pb.advertised_peer) is not session
+
+        with (
+            patch("node.p2p.session.IO_TIMEOUT", 0.5),
+            patch("node.p2p.session.send", side_effect=skip_ack),
+        ):
+            await asyncio.wait_for(dropped.wait(), 2)
+            await self.until(changed)
+        await self.connect_stream(pa, pb)
+        self.assertIsNot(session, pa.sessions[pb.advertised_peer])
+
+    async def test_wrong_parent_does_not_publish_child(self):
+        a, pa = await self.node("parent")
+        b, pb = await self.node("child")
+        session = await self.connect_stream(pa, pb)
+        tip = await a.get_tip_block()
+        first = Miner().build_next_block(tip, (), "aa" * 32)
+        second = Miner().build_next_block(first, (), "aa" * 32)
+        wrong = Miner().build_next_block(tip, (), "bb" * 32)
+        requested = asyncio.Event()
+        original = pa._respond
+
+        async def respond(request):
+            if request["type"] == "get_blocks":
+                requested.set()
+                return {"block": json.loads(wrong.to_bytes())}
+            return await original(request)
+
+        with patch.object(pa, "_respond", side_effect=respond):
+            session.broadcast(second)
+            await asyncio.wait_for(requested.wait(), 3)
+
+            async def disconnected():
+                return pa.sessions.get(pb.advertised_peer) is not session
+
+            await self.until(disconnected)
+        self.assertEqual((await b.get_tip_header()).height, 0)
+        self.assertFalse(await b.has_block(second.block_hash))
+        self.assertFalse(await b.has_block(wrong.block_hash))
