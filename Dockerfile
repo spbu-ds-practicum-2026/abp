@@ -12,10 +12,10 @@ COPY services/node/pyproject.toml services/node/pyproject.toml
 COPY services/shard/pyproject.toml services/shard/pyproject.toml
 COPY services/miner/pyproject.toml services/miner/pyproject.toml
 COPY services/obs/backend/pyproject.toml services/obs/backend/pyproject.toml
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --all-packages --no-install-workspace
 
 FROM dependencies AS shard-source
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --package shard --no-install-workspace
 COPY proto/pmwallet/storage/ proto/pmwallet/storage/
 COPY services/shard/src/ services/shard/src/
 RUN uv run --locked --no-sync python -m grpc_tools.protoc -I shard/generated=proto \
@@ -27,6 +27,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable --package shard
 
 FROM shard-source AS node-source
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --package node --no-install-workspace
 COPY proto/pmwallet/v1/ proto/pmwallet/v1/
 COPY proto/pmwallet/mining/ proto/pmwallet/mining/
 COPY services/core/src/ services/core/src/
@@ -47,6 +49,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable --package obs
 
 FROM dependencies AS install-miner
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --package miner --no-install-workspace
 COPY proto/pmwallet/mining/ proto/pmwallet/mining/
 COPY services/core/src/ services/core/src/
 COPY services/miner/src/ services/miner/src/
