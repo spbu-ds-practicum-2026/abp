@@ -26,4 +26,4 @@ cargo build --locked --manifest-path services/client/Cargo.toml
 | Нода и P2P | [`services/node/`](../services/node/README.md) |
 | Майнер | [`services/miner/`](../services/miner/README.md) |
 | gRPC-хранилище тел блоков | [`services/shard/`](../services/shard/) |
-| Веб-панель | [`services/obs/`](../services/obs/README.md) |
+| Веб-панель | [`services/obs/`](obs.md) |

@@ -4,7 +4,7 @@
 
 ## Локальный запуск без Rust-клиента
 
-Понадобятся Node.js 22.12+ и [Python-окружение репозитория](../../docs/development.md).
+Понадобятся Node.js 22.12+ и [Python-окружение репозитория](development.md).
 
 ```bash
 npm --prefix services/obs/frontend ci

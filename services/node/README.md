@@ -5,15 +5,13 @@
 Из корня репозитория запусти ноду и проверь HTTP.
 
 ```bash
-docker compose up --build --wait node
+docker compose up --build --wait
 curl -fsS http://127.0.0.1:8000/health
 ```
 
-Чтобы переопределить настройки Compose, скопируй [`.env.node.example`](../../.env.node.example) в `.env` и измени нужные значения.
+gRPC API ноды доступен с хоста на `127.0.0.1:5051`. Нода обращается к отдельному сервису `shard:5101` по внутренней сети Compose. Его адрес указан в секции `[allocation]` в [конфигурации ноды](config.toml). Адрес и порт прослушивания шарда задаёт [конфигурация шарда](../shard/config.toml).
 
-gRPC API ноды доступен с хоста на `127.0.0.1:5051`. Нода обращается к трём шардам по внутренней сети Compose. Их адреса указаны в секции `[allocation]` в [конфигурации ноды](config.toml). Новые сегменты по 1024 блока распределяются между шардами по кругу. Адрес и порт прослушивания задаёт [конфигурация шарда](../shard/config.toml).
-
-Нода хранит `/data/database.db` в томе `node-state`. Шарды хранят `/data/blocks.db` в томах `shard-data`, `shard-2-data` и `shard-3-data`. Тома сохраняются после `docker compose down`. При переходе со старого Compose с локальным шардом данные остаются в прежнем томе `node-data`. Новый стенд создаёт отдельные тома и начинает с genesis, поскольку в старой карте размещения сохранён адрес `127.0.0.1:5101`.
+Нода хранит `/data/database.db` в томе `node-state`, шард хранит `/data/blocks.db` в томе `shard-data`. Оба тома сохраняются после `docker compose down`. При переходе со старого Compose с локальным шардом данные остаются в прежнем томе `node-data`. Новый стенд создаёт отдельные тома и начинает с genesis, поскольку в старой карте размещения сохранён адрес `127.0.0.1:5101`.
 
 ## Запуск через uv
 
@@ -47,18 +45,15 @@ uv run --package node python -m node
 
 ```bash
 uv run --package node python - <<'PY'
-import asyncio
-
 import grpc
-from node.grpc.generated.pmwallet.v1 import GetBalanceRequest, NodeServiceStub
+from node.grpc.generated.pmwallet.v1 import *
 
-async def main():
-    async with grpc.aio.insecure_channel("127.0.0.1:5051") as channel:
-        stub = NodeServiceStub(channel)
-        async with asyncio.timeout(5):
-            print(await stub.get_balance(GetBalanceRequest(address=bytes(32))))
+channel = grpc.insecure_channel("127.0.0.1:5051")
+grpc.channel_ready_future(channel).result(timeout=5)
+stub = NodeServiceStub(channel)
 
-asyncio.run(main())
+print(stub.get_balance(GetBalanceRequest(address=bytes(32))))
+channel.close()
 PY
 ```
 
