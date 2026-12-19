@@ -1,6 +1,8 @@
 import os
 import unittest
 from pathlib import Path
+from time import time
+from unittest.mock import patch
 
 from obs.scenarios import Scenarios
 
@@ -62,6 +64,23 @@ class TestDemo(unittest.IsolatedAsyncioTestCase):
 
     async def test_e2e(self):
         await self.exercise("all")
+
+    async def test_fork_after_pause(self):
+        offset = 0
+
+        def clock():
+            return time() + offset
+
+        async def record(src, dst, op, text, kind, data):
+            nonlocal offset
+            if src == "N2" and op == "PutBlock" and data["h"] == 13:
+                offset = 180
+
+        lab = Scenarios(record)
+        self.addAsyncCleanup(lab.close)
+        with patch("core.miner.time", clock), patch("core.blockchain.time", clock):
+            await lab.run("3")
+        self.assertGreater(offset, 0)
 
     async def test_node_membership(self):
         observations = []

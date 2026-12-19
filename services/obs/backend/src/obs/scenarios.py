@@ -122,7 +122,7 @@ class Scenarios(Network):
             self.addresses[miner or "M" + n[1]],
         )
 
-    async def mine(self, n="N1", times=1):
+    async def mine(self, n="N1", times=1, *, timestamp: int | None = None):
         node = self.nodes[n]
         for _ in range(times):
             store = node.store
@@ -132,6 +132,11 @@ class Scenarios(Network):
                     mining.GetBlockTemplateRequest(miner_address=self.addresses[m])
                 )
             block = Block.from_bytes(template.block)
+            if timestamp is not None:
+                block.header.timestamp = timestamp
+                if block.header.version == 2:
+                    parent = await store.get_tip_header()
+                    block.header.elapsed = parent.next_elapsed(timestamp)
             await self.event(
                 n,
                 m,
@@ -216,7 +221,7 @@ class Scenarios(Network):
                 dst,
                 src,
                 "hashes",
-                f"Расхождение после #{common} · проверяем более длинную ветвь",
+                f"Расхождение после #{common} · сравниваем накопленную работу ветвей",
                 "warn",
                 hashes=hashes,
             )
@@ -339,6 +344,8 @@ class Scenarios(Network):
     async def fork(self):
         if (await self.nodes["N1"].store.get_tip_header()).height % 2:
             await self.mine()
+        # Give both branches the same block timestamps, independent of presentation pauses.
+        timestamp = (await self.nodes["N1"].store.get_tip_header()).timestamp
         await self.partition("N1")
         check(set(self.links) == {("N2", "N3"), ("N3", "N2")}, "Ошибка изоляции")
         await self.event("N1", "N2", "Partition", "N1 изолирован · N2 и N3 остаются вместе", "warn")
@@ -349,11 +356,11 @@ class Scenarios(Network):
             check(
                 (i.previous_tx_id, i.output_index) == (self.tx["T3"].tx_id, 1), "Ожидалась сдача T3"
             )
-        await self.mine("N2", 3)
-        winner = await self.mine("N1", 4)
+        await self.mine("N2", 3, timestamp=timestamp)
+        winner = await self.mine("N1", 4, timestamp=timestamp)
         await self.status("N2", "X", "FINALIZED", 3)
         await self.mesh()
-        await self.event("N1", "N2", "hello", "Связь восстановлена · сравнение ветвей +4 и +3")
+        await self.event("N1", "N2", "hello", "Связь восстановлена · сравнение работы ветвей +4 и +3")
         for dst in ("N2", "N3"):
             await self.sync(dst, "N1")
             state = self.nodes[dst].snapshot(self.addresses, self.tx)
