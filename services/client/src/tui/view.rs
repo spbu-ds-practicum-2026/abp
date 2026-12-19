@@ -101,6 +101,13 @@ pub(super) fn render(frame: &mut Frame, app: &App) {
             "[F1] Help [F2] Setup [u]nlock [t]ransaction [m]ining [b]lockchain [q]uit"
         }
         (None, Screen::Help, _) => "[Esc] dashboard  [F2] Setup  [q]uit",
+        (None, Screen::Setup, _) if app.category == Category::Nodes => {
+            if app.category_focus {
+                "[Esc] dashboard  [jk] category  [l] list  [a]uto"
+            } else {
+                "[Esc] back [h/jk] [Enter] manual [a]uto [d]elete [n]ew"
+            }
+        }
         (None, Screen::Setup, true) => "[Esc] dashboard  [jk] category  [l] list",
         (None, Screen::Setup, false) => "[Esc] back [h/jk] [Enter] [d]elete [n]ew",
     };
@@ -122,7 +129,8 @@ fn help(frame: &mut Frame, area: Rect) {
         "In Setup",
         "  ↑ / k and ↓ / j    Move through entries",
         "  h / l or ← / →    Move between panes",
-        "  Enter            Select a node or key file",
+        "  Enter            Pin a node or select a key file",
+        "  a                Automatically select the lowest-latency node",
         "  n                Add a node or browse for a key file",
         "  d                Remove the highlighted entry",
         "",
@@ -160,7 +168,12 @@ fn setup(frame: &mut Frame, area: Rect, app: &App) {
     let border = if app.category_focus { MUTED } else { GREEN };
     match app.category {
         Category::Nodes => {
-            let inner = panel(frame, details, "Nodes", border);
+            let title = if app.auto_node {
+                "Nodes (auto)"
+            } else {
+                "Nodes (manual)"
+            };
+            let inner = panel(frame, details, title, border);
             let [addresses, status] =
                 Layout::horizontal([Constraint::Fill(1), Constraint::Length(9)]).areas(inner);
             choices(frame, addresses, &app.nodes, !app.category_focus, |value| {
@@ -481,7 +494,12 @@ fn dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let [node, wallet] = Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)])
         .spacing(1)
         .areas(node);
-    let inner = panel(frame, node, "Selected node", GREEN);
+    let title = if app.auto_node {
+        "Node (auto)"
+    } else {
+        "Node (manual)"
+    };
+    let inner = panel(frame, node, title, GREEN);
     let mut lines = Vec::new();
     if let Some(endpoint) = app
         .nodes
