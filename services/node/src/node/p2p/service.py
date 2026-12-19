@@ -116,7 +116,7 @@ class P2PService:
         self.server: asyncio.Server | None = None
         self._started = False
         self._sync_task: asyncio.Task[None] | None = None
-        self._connections: set[asyncio.Task[None]] = set()
+        self._connections: dict[asyncio.Task[None], asyncio.StreamWriter] = {}
         self._peer_lock = asyncio.Lock()
         self._outgoing: dict[PeerAddress, asyncio.Task[None]] = {}
         self.on_activity: Callable[[str, bool, str, str | None], None] | None = None
@@ -194,10 +194,12 @@ class P2PService:
         server = self.server
         if server is not None:
             server.close()
-            # A peer may stop reading while a response is still buffered.
-            server.abort_clients()
 
-        tasks = self._connections.union(self._outgoing.values())
+        # A peer may stop reading while a response is still buffered.
+        for writer in self._connections.values():
+            writer.transport.abort()
+
+        tasks = set(self._connections).union(self._outgoing.values())
         if self._sync_task is not None:
             tasks.add(self._sync_task)
         for task in tasks:
@@ -264,8 +266,8 @@ class P2PService:
             writer.close()
             return
         task = asyncio.create_task(self._serve_peer(reader, writer))
-        self._connections.add(task)
-        task.add_done_callback(self._connections.discard)
+        self._connections[task] = writer
+        task.add_done_callback(self._connections.pop)
 
     async def _serve_peer(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
