@@ -2,10 +2,8 @@ import asyncio
 import hashlib
 import json
 import os
-import sqlite3
 import tempfile
 import unittest
-from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +18,7 @@ from node.config import NodeConfig, load_config
 from node.di import NodeProvider
 from node.p2p.address import MAX_PEERS, PeerAddress
 from node.p2p.service import P2PService, receive, send
+from node.storage.mempool import Mempool
 from node.store import NodeStore
 from shard.service import shard_server
 
@@ -246,15 +245,12 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             await writer.wait_closed()
 
     async def test_inventory_and_lookup_include_transactions_beyond_the_mining_limit(self):
-        _, peer = await self.node("inventory")
+        store, peer = await self.node("inventory")
         transactions = [
             Transaction((), (TxOutput("aa" * 32, amount),)) for amount in range(1, 1026)
         ]
-        with closing(sqlite3.connect(self.root / "inventory.db", autocommit=True)) as db:
-            db.executemany(
-                "INSERT INTO mempool (tx_id, [transaction]) VALUES (?, ?)",
-                [(tx.tx_id, tx.to_bytes().decode()) for tx in transactions],
-            )
+        async with store._blocks.engine.connect() as db:
+            Mempool(db).publish({tx.tx_id: tx for tx in transactions})
         reader, writer = await asyncio.open_connection(
             peer.advertised_peer.host, peer.advertised_peer.port
         )

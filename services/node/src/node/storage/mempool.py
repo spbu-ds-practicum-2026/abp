@@ -1,30 +1,27 @@
-import json
 from dataclasses import dataclass
+from weakref import WeakKeyDictionary
 
 from core.signatures import verify_ed25519
 from core.transaction import Transaction, UTXOSet
 from sqlalchemy import (
-    JSON,
     CheckConstraint,
     Column,
     LargeBinary,
     Table,
     Text,
     delete,
-    literal_column,
-    select,
 )
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from node.storage.db import Base
 
-mempool = Table(
-    "mempool",
-    Base.metadata,
-    Column("tx_id", Text, primary_key=True),
-    Column("transaction", JSON, nullable=False),
-)
+_pending: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def pending_ids(engine) -> list[str]:
+    return list(_pending.get(engine, {}))
+
 
 rejected_transactions = Table(
     "rejected_transactions",
@@ -44,35 +41,26 @@ class PendingTransaction:
 class Mempool:
     def __init__(self, connection: AsyncConnection) -> None:
         self._db = connection
+        self._engine = connection.engine
+        _pending.setdefault(self._engine, {})
+
+    @property
+    def entries(self) -> dict[str, Transaction]:
+        return _pending[self._engine]
+
+    def publish(self, transactions: dict[str, Transaction]) -> None:
+        _pending[self._engine] = transactions
 
     async def get(self, tx_id: str) -> PendingTransaction | None:
-        data = await self._db.scalar(select(mempool.c.transaction).where(mempool.c.tx_id == tx_id))
-        return None if data is None else PendingTransaction(tx_id, Transaction.from_dict(data))
+        transaction = self.entries.get(tx_id)
+        return None if transaction is None else PendingTransaction(tx_id, transaction)
 
     async def get_all(self, limit: int | None = None) -> tuple[PendingTransaction, ...]:
-        query = select(mempool).order_by(literal_column("rowid"))
-        if limit is not None:
-            query = query.limit(limit)
-        rows = await self._db.execute(query)
-        return tuple(PendingTransaction(tx_id, Transaction.from_dict(data)) for tx_id, data in rows)
+        items = list(self.entries.items())[:limit]
+        return tuple(PendingTransaction(tx_id, transaction) for tx_id, transaction in items)
 
     async def get_ids(self, offset: int, limit: int) -> tuple[str, ...]:
-        ids = await self._db.scalars(
-            select(mempool.c.tx_id).order_by(literal_column("rowid")).offset(offset).limit(limit)
-        )
-        return tuple(ids)
-
-    async def add(self, transaction: Transaction) -> PendingTransaction:
-        tx_id = transaction.tx_id
-        await self._db.execute(
-            mempool.insert().values(tx_id=tx_id, transaction=json.loads(transaction.to_bytes()))
-        )
-        await self.clear_rejection(bytes.fromhex(tx_id))
-        return PendingTransaction(tx_id, transaction)
-
-    async def remove(self, tx_id: str) -> bool:
-        result = await self._db.execute(delete(mempool).where(mempool.c.tx_id == tx_id))
-        return result.rowcount > 0
+        return tuple(list(self.entries)[offset : offset + limit])
 
     async def clear_rejection(self, tx_id: bytes) -> None:
         await self._db.execute(
@@ -84,14 +72,14 @@ class Mempool:
         utxos: UTXOSet,
         confirmed: set[str],
         orphaned: list[Transaction],
-    ) -> None:
+    ) -> dict[str, Transaction]:
         """Rebuild the pending order against the canonical state in the caller's transaction."""
         existing = await self.get_all()
         for tx_id in confirmed:
             await self.clear_rejection(bytes.fromhex(tx_id))
         if not existing and not orphaned:
-            return
-        await self._db.execute(delete(mempool))
+            return {}
+        accepted: dict[str, Transaction] = {}
         staged = UTXOSet()
         staged.outputs = utxos.outputs.copy()
         seen = confirmed.copy()
@@ -112,4 +100,6 @@ class Mempool:
                     )
                 )
             else:
-                await self.add(transaction)
+                await self.clear_rejection(bytes.fromhex(tx_id))
+                accepted[tx_id] = transaction
+        return accepted

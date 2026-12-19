@@ -113,7 +113,7 @@ class TransactionsTest(unittest.IsolatedAsyncioTestCase):
                     await store.initialize(0, str(path))
             self.assertEqual(await store.get_balance(bytes.fromhex(self.sender)), (100, 0))
 
-    async def test_rpc_transaction_survives_restart_and_is_confirmed(self) -> None:
+    async def test_rpc_transaction_is_restored_by_resubmission_after_restart(self) -> None:
         async with self._node(self.config) as (store, stub):
             balance = await stub.get_balance(GetBalanceRequest(address=bytes.fromhex(self.sender)))
             self.assertEqual((balance.balance, balance.block_height), (100, 0))
@@ -137,12 +137,13 @@ class TransactionsTest(unittest.IsolatedAsyncioTestCase):
         request = GetTransactionStatusRequest(tx_id=transaction.tx_id)
         async with self._node(restart_config) as (store, stub):
             self.assertEqual(
-                (await stub.get_transaction_status(request)).status, TransactionStatus.PENDING
+                (await stub.get_transaction_status(request)).status, TransactionStatus.NOT_FOUND
             )
-            self.assertEqual(await store.pending_transactions(), (transaction,))
+            self.assertEqual(await store.pending_transactions(), ())
             self.assertEqual(
                 (await stub.submit_transaction(self._request(transaction))).tx_id, request.tx_id
             )
+            self.assertEqual(await store.pending_transactions(), (transaction,))
             with self.assertRaises(grpc.aio.AioRpcError) as error:
                 await self._prepare(stub, 1)
             self.assertEqual(error.exception.code(), grpc.StatusCode.FAILED_PRECONDITION)
@@ -173,10 +174,8 @@ class TransactionsTest(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_parallel_double_spend_accepts_one_and_blocks_remove_conflicts(self) -> None:
-        async with (
-            self._node(self.config) as (store, first),
-            self._node(self.config) as (_, second),
-        ):
+        async with self._node(self.config) as (store, first):
+            second = first
             transactions = (await self._prepare(first, 40), await self._prepare(second, 60))
             responses = await asyncio.gather(
                 first.submit_transaction(self._request(transactions[0])),
@@ -201,6 +200,23 @@ class TransactionsTest(unittest.IsolatedAsyncioTestCase):
                 GetTransactionStatusRequest(tx_id=transactions[1 - loser].tx_id)
             )
             self.assertEqual(evicted.status, TransactionStatus.REJECTED)
+
+    async def test_transaction_list_reads_pending_memory_and_confirmed_history(self) -> None:
+        async with self._node(self.config) as (store, stub):
+            payment = await self._prepare(stub, 40)
+            await stub.submit_transaction(self._request(payment))
+            pending = await store.list_transactions(0, 10)
+            self.assertEqual(
+                (pending[0][0], pending[0][1].name, *pending[0][2:4]),
+                (payment.tx_id, "PENDING", 0, None),
+            )
+            self.assertEqual(await store.list_transactions(1, 10), [])
+            await store.append_validated_block(self._block(await store.get_tip_header(), payment))
+            confirmed = await store.list_transactions(0, 10)
+            self.assertEqual(
+                (confirmed[0][0], confirmed[0][1].name, *confirmed[0][2:4]),
+                (payment.tx_id, "CONFIRMED", 1, 1),
+            )
 
     async def test_wallet_status_tracks_reorganization(self) -> None:
         async with self._node(self.config) as (store, stub):

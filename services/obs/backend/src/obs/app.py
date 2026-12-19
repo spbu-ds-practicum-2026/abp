@@ -28,7 +28,7 @@ from .scenarios import Scenarios
 from .telemetry import Registry, router
 
 REMOTE = "node.pmwallet.m-xim.ru:443"
-CASES = {"1", "2", "2b", "3", "4", "all", "nodes", "i1", "i2", "i3", "i4", "i5"}
+CASES = {"1", "2", "2b", "3", "4", "all", "cli", "nodes", "i1", "i2", "i3", "i4", "i5"}
 SPEEDS = {"0.25x": 0.25, "0.5x": 0.5, "1x": 1, "2x": 2, "4x": 4, "8x": 8}
 
 
@@ -118,7 +118,11 @@ class Console:
             if case == "reset":
                 await self.reset()
                 return
-            self.lab = Scenarios(self.record)
+            if case == "cli":
+                from .cli_scenarios import CliScenarios
+                self.lab = CliScenarios(self.record)
+            else:
+                self.lab = Scenarios(self.record)
             await self.lab.run(case)
             self.status = "passed"
         except Exception as e:

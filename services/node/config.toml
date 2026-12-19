@@ -4,4 +4,4 @@ mining_host = "0.0.0.0"
 [allocation]
 range_size = 4096
 segment_size = 1024
-shard_endpoints = ["shard:5101"]
+shard_endpoints = ["shard:5101", "shard-2:5101", "shard-3:5101"]

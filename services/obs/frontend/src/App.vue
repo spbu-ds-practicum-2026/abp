@@ -42,6 +42,10 @@ const catalog = {
     "Сквозной прогон 1–4",
     "Один genesis и одна сеть от первого перевода до подключения N4. Отдельный вариант 2б запускается самостоятельно.",
   ],
+  cli: [
+    "Rust CLI: сквозной прогон",
+    "Кошельки и переводы выполняет собранный Rust-клиент. Стенд показывает повтор подписанного запроса, автоматическое переключение после таймаута, реорганизацию и сверку четырёх нод.",
+  ],
   i1: [
     "Валидация данных",
     "Проверим пять неверных переводов, десять вариантов блока и приём контрольного блока на трёх узлах.",
@@ -702,8 +706,8 @@ onBeforeUnmount(() => {
         <label class="field-label" for="case">Сценарий</label>
         <select id="case" v-model="selected" :disabled="busy || Boolean(pending)">
           <optgroup label="Сквозные">
-              <option v-for="key in ['1', '2', '2b', '3', '4', 'nodes', 'all']" :key="key" :value="key">
-                {{ ['all', 'nodes'].includes(key) ? '' : (key === '2b' ? '2б' : key) + '. ' }}{{ catalog[key][0] }}
+              <option v-for="key in ['1', '2', '2b', '3', '4', 'nodes', 'all', 'cli']" :key="key" :value="key">
+                {{ ['all', 'nodes', 'cli'].includes(key) ? '' : (key === '2b' ? '2б' : key) + '. ' }}{{ catalog[key][0] }}
               </option>
           </optgroup>
           <optgroup label="Интеграционные">

@@ -19,6 +19,7 @@ from node.grpc.server import NodeGrpcServer
 from node.grpc.service import NodeService
 from node.p2p.service import P2PService, receive, send
 from node.storage.blocks import BlockStorage
+from node.storage.mempool import pending_ids
 from node.store import NodeStore
 from shard.service import shard_server
 
@@ -109,6 +110,7 @@ class Node:
         stack.push_async_callback(server.wait_closed)
         stack.callback(server.close)
         port = server._server.sockets[0].getsockname()[1]
+        self.grpc_port = port
         channel = grpc.aio.insecure_channel(f"127.0.0.1:{port}")
         stack.push_async_callback(channel.close)
         self.client = rpc.NodeServiceStub(channel)
@@ -125,7 +127,7 @@ class Node:
             canonical = dict(
                 db.execute("SELECT height,block_hash FROM canonical_blocks ORDER BY height")
             )
-            pool = [r[0] for r in db.execute("SELECT tx_id FROM mempool")]
+            pool = pending_ids(self.storage.engine)
             rejected = {r[0].hex() for r in db.execute("SELECT tx_id FROM rejected_transactions")}
             index = {
                 tx.hex(): h
