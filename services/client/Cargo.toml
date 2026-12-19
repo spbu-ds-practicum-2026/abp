@@ -1,17 +1,27 @@
 [package]
-name = "client"
+name = "pmwallet-cli"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
 clap = { version = "4.6.8", features = ["derive"] }
 prost = "0.14.6"
+<<<<<<< Updated upstream
+<<<<<<< Updated upstream
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 ring = "0.17.14"
 rustix = { version = "1.1.6", features = ["termios"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
 tonic = { version = "0.14.9", features = ["tls-webpki-roots"] }
+=======
+=======
+>>>>>>> Stashed changes
+ring = "0.17.14"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+tonic = "0.14.9"
+>>>>>>> Stashed changes
 tonic-prost = "0.14.9"
 zeroize = "1.8"
 
