@@ -69,7 +69,7 @@ impl<T: PartialEq> Choices<T> {
         }
     }
 
-    fn add(&mut self, item: T) {
+    fn highlight_or_add(&mut self, item: T) {
         self.cursor = self
             .entries
             .iter()
@@ -78,7 +78,6 @@ impl<T: PartialEq> Choices<T> {
                 self.entries.push(item);
                 self.entries.len() - 1
             });
-        self.activate();
     }
 
     fn remove(&mut self) -> bool {
@@ -176,6 +175,7 @@ struct App {
     category: Category,
     category_focus: bool,
     nodes: Choices<String>,
+    auto_node: bool,
     keys: Choices<PathBuf>,
     wallet_hint: PathBuf,
     notice: Option<&'static str>,
@@ -198,6 +198,7 @@ pub async fn run(mut nodes: Vec<String>, path: PathBuf) -> Result<(), ClientErro
         category: Category::Nodes,
         category_focus: true,
         nodes: Choices::new(nodes),
+        auto_node: true,
         keys: Choices::new(if path.is_file() {
             vec![path.canonicalize().unwrap_or_else(|_| path.clone())]
         } else {
@@ -218,6 +219,7 @@ pub async fn run(mut nodes: Vec<String>, path: PathBuf) -> Result<(), ClientErro
         let mut last_animation = Instant::now();
         loop {
             let probes_changed = app.ping.update(&app.nodes.entries);
+            let node_changed = app.select_fastest_node();
             let key_created = app.finish_key().await;
             let endpoint = app
                 .nodes
@@ -235,7 +237,13 @@ pub async fn run(mut nodes: Vec<String>, path: PathBuf) -> Result<(), ClientErro
             let animate =
                 app.screen == Screen::Main && (app.dashboard.mining || app.dashboard.blockchain);
             let animation_due = animate && last_animation.elapsed() >= Duration::from_millis(120);
-            if redraw || probes_changed || key_created || dashboard_changed || animation_due {
+            if redraw
+                || probes_changed
+                || node_changed
+                || key_created
+                || dashboard_changed
+                || animation_due
+            {
                 terminal.draw(|frame| view::render(frame, &app))?;
                 redraw = false;
                 last_animation = Instant::now();
@@ -280,6 +288,19 @@ pub async fn run(mut nodes: Vec<String>, path: PathBuf) -> Result<(), ClientErro
 }
 
 impl App {
+    fn select_fastest_node(&mut self) -> bool {
+        if self.auto_node
+            && !self.dashboard.is_sending()
+            && let Some(index) = self.ping.fastest(&self.nodes.entries, self.nodes.active)
+            && self.nodes.active != Some(index)
+        {
+            self.nodes.active = Some(index);
+            self.dashboard.invalidate();
+            return true;
+        }
+        false
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> bool {
         if self.generating.is_some() || self.dashboard.is_sending() {
             return false;
@@ -380,12 +401,17 @@ impl App {
             }
             KeyCode::Enter if self.category_focus => self.category_focus = false,
             KeyCode::Enter => match self.category {
-                Category::Nodes => {
-                    self.nodes.activate();
-                    self.dashboard.invalidate();
+                Category::Nodes if !self.nodes.entries.is_empty() => {
+                    self.auto_node = false;
+                    if self.nodes.active != Some(self.nodes.cursor) {
+                        self.nodes.activate();
+                        self.dashboard.invalidate();
+                    }
                 }
+                Category::Nodes => {}
                 Category::Keys => self.keys.activate(),
             },
+            KeyCode::Char('a') if self.category == Category::Nodes => self.auto_node = true,
             KeyCode::Char('d') if !self.category_focus => {
                 let removed = match self.category {
                     Category::Nodes => {
@@ -457,11 +483,15 @@ impl App {
                 KeyCode::Enter if !form.edit_port => form.edit_port = true,
                 KeyCode::Enter => match form.endpoint() {
                     Ok(endpoint) => {
-                        self.nodes.add(endpoint);
+                        self.nodes.highlight_or_add(endpoint);
+                        if (!self.auto_node || self.nodes.active.is_none())
+                            && self.nodes.active != Some(self.nodes.cursor)
+                        {
+                            self.nodes.activate();
+                            self.dashboard.invalidate();
+                        }
                         self.ping.refresh_now(&self.nodes.entries);
-                        self.dashboard.invalidate();
                         self.dialog = None;
-                        self.notice = Some("Node added and selected");
                     }
                     Err(error) => form.error = Some(error),
                 },
@@ -469,7 +499,8 @@ impl App {
             },
             Some(Dialog::File(browser)) => {
                 if let Some(path) = browser.handle_key(key.code) {
-                    self.keys.add(path);
+                    self.keys.highlight_or_add(path);
+                    self.keys.activate();
                     self.dialog = None;
                     self.notice = Some("Key file added and selected");
                 }
@@ -590,7 +621,8 @@ impl App {
         let job = self.generating.take().unwrap();
         let error = match job.await {
             Ok(Ok(path)) => {
-                self.keys.add(path);
+                self.keys.highlight_or_add(path);
+                self.keys.activate();
                 self.dialog = None;
                 self.notice = Some("Key file created and selected");
                 return true;
