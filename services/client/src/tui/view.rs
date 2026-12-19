@@ -86,15 +86,20 @@ pub(super) fn render(frame: &mut Frame, app: &App) {
         None => {}
     }
     let keys = match (&app.dialog, app.screen, app.category_focus) {
-        (Some(Dialog::Node(_)), _, _) => "[Tab] field  [Enter] add  [Esc] cancel",
+        (Some(Dialog::Node(_)), _, _) => "[Enter] next / add  [↑↓] fields  [Esc] cancel",
         (Some(Dialog::File(_)), _, _) => "[hjkl] move  [Enter] open  [n]ew key  [Esc]",
-        (Some(Dialog::NewKey(_)), _, _) => "[Tab] field  [Enter] create  [Esc] back",
-        (Some(Dialog::Transfer(_)), _, _) => "[Tab] field  [Enter] send  [Esc] cancel",
+        (Some(Dialog::NewKey(_)), _, _) => "[Enter] next / create  [↑↓] fields  [Esc] back",
+        (Some(Dialog::Transfer(_)), _, _) => "[Enter] next / send  [↑↓] fields  [Esc] cancel",
         (Some(Dialog::Wallet(_)), _, _) => "[Enter] unlock wallet  [Esc] cancel",
-        (None, Screen::Main, _) if app.dashboard.transactions => {
-            "[F1] Help [F2] Setup [n]ew [hl] page [t] close"
+        (None, Screen::Main, _) if app.dashboard.blockchain => {
+            "[F1] Help [F2] Setup [PgUp/PgDn] blocks [t]ransactions [m]ining [b] close"
         }
-        (None, Screen::Main, _) => "[F1] Help  [F2] Setup  [u]nlock wallet  [t]ransaction  [q]uit",
+        (None, Screen::Main, _) if app.dashboard.transactions => {
+            "[F1] Help [F2] Setup [n]ew [hl] page [m]ining [b]lockchain [t] close"
+        }
+        (None, Screen::Main, _) => {
+            "[F1] Help [F2] Setup [u]nlock [t]ransaction [m]ining [b]lockchain [q]uit"
+        }
         (None, Screen::Help, _) => "[Esc] dashboard  [F2] Setup  [q]uit",
         (None, Screen::Setup, true) => "[Esc] dashboard  [jk] category  [l] list",
         (None, Screen::Setup, false) => "[Esc] back [h/jk] [Enter] [d]elete [n]ew",
@@ -112,7 +117,7 @@ fn help(frame: &mut Frame, area: Rect) {
     let inner = panel(frame, area, "Help", GREEN);
     let lines = [
         "[Esc] Dashboard   [F2] Setup   [q] Quit",
-        "Dashboard: t transactions · n new transfer",
+        "Dashboard: t transactions · m mining progress · b blockchain · n new transfer",
         "",
         "In Setup",
         "  ↑ / k and ↓ / j    Move through entries",
@@ -503,6 +508,20 @@ fn dashboard(frame: &mut Frame, area: Rect, app: &App) {
                 lines.push(Line::from(format!("CPU process  {cpu}")));
                 lines.push(Line::from(format!("Mining rate  {rate}")));
                 lines.push(Line::from(format!("Chain height {}", stats.block_height)));
+                let levels = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+                let graph: String = app
+                    .dashboard
+                    .cpu_samples
+                    .iter()
+                    .map(|value| {
+                        let index = ((value.clamp(0.0, 100.0) / 100.0) * 7.0).round() as usize;
+                        levels[index]
+                    })
+                    .collect();
+                lines.push(Line::from(vec![
+                    Span::styled("CPU history   ", Style::new().fg(MUTED)),
+                    Span::styled(graph, accent(GREEN)),
+                ]));
             }
             Some(Err(error)) => lines.push(Line::styled(
                 format!("Metrics unavailable: {error}"),
@@ -540,6 +559,10 @@ fn dashboard(frame: &mut Frame, area: Rect, app: &App) {
             Line::from(format!("At block {}", balance.block_height)),
         ],
         Some(Err(error)) => vec![Line::styled(error.as_str(), Style::new().fg(RED))],
+        None if app.dashboard.wallet_unlocking() => vec![Line::styled(
+            "Decrypting wallet key…",
+            Style::new().fg(MAGENTA),
+        )],
         None if app.dashboard.wallet_unlocked() => {
             vec![Line::styled("Reading balance…", Style::new().fg(MUTED))]
         }
@@ -557,10 +580,121 @@ fn dashboard(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(wallet_lines).wrap(Wrap { trim: true }),
         inner,
     );
-    if app.dashboard.transactions {
-        let inner = panel(frame, history, "Transactions", MAGENTA);
-        transactions(frame, inner, app);
+    if app.dashboard.blockchain {
+        let [blocks_area, mining_area] = Layout::horizontal([
+            Constraint::Percentage(if app.dashboard.mining { 68 } else { 100 }),
+            Constraint::Percentage(if app.dashboard.mining { 32 } else { 0 }),
+        ])
+        .areas(history);
+        let inner = panel(frame, blocks_area, "Blockchain · PgUp/PgDn pages", GREEN);
+        let phase = (app.animation_epoch.elapsed().as_millis() / 120) as usize;
+        let lines =
+            match &app.dashboard.blocks {
+                Some(Ok(page)) => {
+                    let mut lines = Vec::new();
+                    for (index, block) in page.blocks.iter().enumerate() {
+                        lines.push(Line::from(vec![
+                            Span::styled(format!(" #{:<7} ", block.height), accent(GREEN)),
+                            Span::raw(format!(
+                                "{}  nonce {}  tx {}",
+                                block.hash, block.nonce, block.transactions
+                            )),
+                        ]));
+                        if index + 1 < page.blocks.len() {
+                            let arrow = if (phase + index) % 4 < 2 {
+                                "  │
+  ▼"
+                            } else {
+                                "  ┃
+  ▼"
+                            };
+                            lines.extend(arrow.lines().map(|line| {
+                                Line::styled(line.to_owned(), Style::new().fg(MAGENTA))
+                            }));
+                        } else {
+                            lines.push(Line::styled(
+                                format!("  ↳ previous {}", block.previous_hash),
+                                Style::new().fg(MUTED),
+                            ));
+                        }
+                    }
+                    if lines.is_empty() {
+                        lines.push(Line::styled(
+                            "No blocks on this page",
+                            Style::new().fg(MUTED),
+                        ));
+                    }
+                    lines
+                }
+                Some(Err(error)) => vec![Line::styled(error.as_str(), Style::new().fg(RED))],
+                None => vec![Line::styled(
+                    format!(
+                        "{} Loading blocks from shards…",
+                        ["◐", "◓", "◑", "◒"][phase % 4]
+                    ),
+                    Style::new().fg(MUTED),
+                )],
+            };
+        frame.render_widget(Paragraph::new(lines), inner);
+        if app.dashboard.mining {
+            mining_panel(frame, mining_area, app);
+        }
+    } else if app.dashboard.transactions || app.dashboard.mining {
+        let [transaction_area, mining_area] = Layout::horizontal([
+            Constraint::Percentage(if app.dashboard.mining { 68 } else { 100 }),
+            Constraint::Percentage(if app.dashboard.mining { 32 } else { 0 }),
+        ])
+        .areas(history);
+        if app.dashboard.transactions {
+            let inner = panel(frame, transaction_area, "Transactions", MAGENTA);
+            transactions(frame, inner, app);
+        }
+        if app.dashboard.mining {
+            mining_panel(frame, mining_area, app);
+        }
     }
+}
+
+fn mining_panel(frame: &mut Frame, mining_area: Rect, app: &App) {
+    let inner = panel(frame, mining_area, "Mining status", GREEN);
+    let phase = (app.animation_epoch.elapsed().as_millis() / 120) as usize;
+    let lines = match &app.dashboard.progress {
+        Some(Ok(progress)) if !progress.miners.is_empty() => progress
+            .miners
+            .iter()
+            .flat_map(|miner| {
+                let trail = (0..20)
+                    .map(|position| if position == phase % 20 { '◆' } else { '─' })
+                    .collect::<String>();
+                vec![
+                    Line::styled(
+                        format!(
+                            "{} Block #{} · miner {}",
+                            ["◐", "◓", "◑", "◒"][phase % 4],
+                            miner.height,
+                            &miner.miner_address[..8]
+                        ),
+                        accent(GREEN),
+                    ),
+                    Line::styled(trail, Style::new().fg(MAGENTA)),
+                    Line::from(format!("Attempts  {}", miner.attempts)),
+                    Line::from(format!("Nonce     {}", miner.nonce)),
+                    Line::from(format!("Hash      {}", miner.hash)),
+                    Line::from(""),
+                ]
+            })
+            .collect(),
+        Some(Ok(_)) => vec![Line::styled("No active miner", Style::new().fg(MUTED))],
+        Some(Err(error)) => vec![Line::styled(error.as_str(), Style::new().fg(RED))],
+        None => vec![Line::styled(
+            format!(
+                "{} Waiting for miner progress…",
+                ["◐", "◓", "◑", "◒"][phase % 4]
+            ),
+            Style::new().fg(MUTED),
+        )],
+    };
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }
 
 fn transactions(frame: &mut Frame, inner: Rect, app: &App) {

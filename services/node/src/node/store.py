@@ -78,6 +78,7 @@ async def _tip_height(db: AsyncConnection) -> int:
 class NodeStore:
     def __init__(self, blocks: BlockStorage) -> None:
         self._blocks = blocks
+        self.mining_progress: dict[str, tuple[int, int, str, int, float]] = {}
         self._tip_condition = asyncio.Condition()
         self._commit_lock = asyncio.Lock()
         self._retry_task: asyncio.Task[None] | None = None

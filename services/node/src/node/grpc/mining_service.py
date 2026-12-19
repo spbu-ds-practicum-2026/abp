@@ -1,6 +1,7 @@
 import asyncio
 import re
 from collections.abc import Callable
+from time import monotonic
 
 import grpc
 import structlog
@@ -13,7 +14,9 @@ from grpclib.const import Status
 from node.grpc.generated.pmwallet.mining.v1 import (
     GetBlockTemplateRequest,
     GetBlockTemplateResponse,
+    MiningProgress,
     MiningServiceBase,
+    ReportProgressResponse,
     SubmitMinedBlockRequest,
     SubmitMinedBlockResponse,
     WaitForTipRequest,
@@ -30,6 +33,16 @@ class MiningService(MiningServiceBase):
         self._store = store
         self._miner = Miner()
         self.on_mining_activity: Callable[[str, str, int, str | None], None] | None = None
+
+    async def report_progress(self, message: MiningProgress) -> ReportProgressResponse:
+        self._store.mining_progress[message.miner_address] = (
+            message.height,
+            message.nonce,
+            message.hash,
+            message.attempts,
+            monotonic(),
+        )
+        return ReportProgressResponse()
 
     def _template_payload(
         self, parent: Block, transactions: tuple[Transaction, ...], address: str

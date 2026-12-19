@@ -9,14 +9,20 @@ from grpclib import GRPCError
 from grpclib.const import Status
 
 from node.grpc.generated.pmwallet.v1 import (
+    BlockSummary,
     GetBalanceRequest,
     GetBalanceResponse,
+    GetMiningProgressRequest,
+    GetMiningProgressResponse,
     GetNodeStatsRequest,
     GetNodeStatsResponse,
     GetTransactionStatusRequest,
     GetTransactionStatusResponse,
+    ListBlocksRequest,
+    ListBlocksResponse,
     ListTransactionsRequest,
     ListTransactionsResponse,
+    MiningProgress,
     NodeServiceBase,
     PrepareTransactionRequest,
     PrepareTransactionResponse,
@@ -57,6 +63,53 @@ class NodeService(NodeServiceBase):
         self._cpu_percent: float | None = None
         self._rate_tip: bytes | None = None
         self._block_rate: float | None = None
+
+    async def get_mining_progress(
+        self, message: GetMiningProgressRequest
+    ) -> GetMiningProgressResponse:
+        active = {
+            address: data
+            for address, data in self._store.mining_progress.items()
+            if monotonic() - data[4] < 5
+        }
+        return GetMiningProgressResponse(
+            miners=[
+                MiningProgress(
+                    miner_address=address,
+                    height=height,
+                    nonce=nonce,
+                    hash=digest,
+                    attempts=attempts,
+                )
+                for address, (height, nonce, digest, attempts, _) in active.items()
+            ]
+        )
+
+    async def list_blocks(self, message: ListBlocksRequest) -> ListBlocksResponse:
+        tip = await self._store.get_tip_header()
+        offset = min(message.offset, tip.height + 1)
+        limit = min(message.limit or 20, 100)
+        heights = list(range(tip.height - offset, max(-1, tip.height - offset - limit - 1), -1))
+        hashes = await self._store.canonical_hashes_at(heights)
+        blocks = []
+        for height in heights:
+            digest = hashes.get(height)
+            if digest is None:
+                continue
+            block = await self._store.read_block(digest, emit_activity=False)
+            if block is None:
+                raise GRPCError(Status.UNAVAILABLE, f"Block {height} is unavailable on its shard")
+            blocks.append(
+                BlockSummary(
+                    height=height,
+                    hash=digest.hex(),
+                    previous_hash=block.header.prev_hash,
+                    nonce=block.header.nonce,
+                    timestamp=block.header.timestamp,
+                    transactions=len(block.transactions),
+                )
+            )
+        return ListBlocksResponse(blocks=blocks, has_more=offset + len(heights) <= tip.height)
 
     async def get_node_stats(self, message: GetNodeStatsRequest) -> GetNodeStatsResponse:
         now = monotonic()

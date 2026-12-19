@@ -4,14 +4,20 @@
 # This file has been @generated
 
 __all__ = (
+    "BlockSummary",
     "GetBalanceRequest",
     "GetBalanceResponse",
+    "GetMiningProgressRequest",
+    "GetMiningProgressResponse",
     "GetNodeStatsRequest",
     "GetNodeStatsResponse",
     "GetTransactionStatusRequest",
     "GetTransactionStatusResponse",
+    "ListBlocksRequest",
+    "ListBlocksResponse",
     "ListTransactionsRequest",
     "ListTransactionsResponse",
+    "MiningProgress",
     "NodeServiceBase",
     "NodeServiceStub",
     "PrepareTransactionRequest",
@@ -79,6 +85,24 @@ class TransactionStatus(betterproto2.Enum):
 
 
 @dataclass(eq=False, repr=False)
+class BlockSummary(betterproto2.Message):
+    height: "int" = betterproto2.field(1, betterproto2.TYPE_UINT64)
+
+    hash: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    previous_hash: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    nonce: "int" = betterproto2.field(4, betterproto2.TYPE_UINT64)
+
+    timestamp: "int" = betterproto2.field(5, betterproto2.TYPE_UINT64)
+
+    transactions: "int" = betterproto2.field(6, betterproto2.TYPE_UINT32)
+
+
+default_message_pool.register_message("pmwallet.v1", "BlockSummary", BlockSummary)
+
+
+@dataclass(eq=False, repr=False)
 class GetBalanceRequest(betterproto2.Message):
     address: "bytes" = betterproto2.field(1, betterproto2.TYPE_BYTES)
 
@@ -94,6 +118,26 @@ class GetBalanceResponse(betterproto2.Message):
 
 
 default_message_pool.register_message("pmwallet.v1", "GetBalanceResponse", GetBalanceResponse)
+
+
+@dataclass(eq=False, repr=False)
+class GetMiningProgressRequest(betterproto2.Message):
+    pass
+
+
+default_message_pool.register_message(
+    "pmwallet.v1", "GetMiningProgressRequest", GetMiningProgressRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetMiningProgressResponse(betterproto2.Message):
+    miners: "list[MiningProgress]" = betterproto2.field(1, betterproto2.TYPE_MESSAGE, repeated=True)
+
+
+default_message_pool.register_message(
+    "pmwallet.v1", "GetMiningProgressResponse", GetMiningProgressResponse
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -149,6 +193,26 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ListBlocksRequest(betterproto2.Message):
+    offset: "int" = betterproto2.field(1, betterproto2.TYPE_UINT64)
+
+    limit: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
+
+
+default_message_pool.register_message("pmwallet.v1", "ListBlocksRequest", ListBlocksRequest)
+
+
+@dataclass(eq=False, repr=False)
+class ListBlocksResponse(betterproto2.Message):
+    blocks: "list[BlockSummary]" = betterproto2.field(1, betterproto2.TYPE_MESSAGE, repeated=True)
+
+    has_more: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
+
+
+default_message_pool.register_message("pmwallet.v1", "ListBlocksResponse", ListBlocksResponse)
+
+
+@dataclass(eq=False, repr=False)
 class ListTransactionsRequest(betterproto2.Message):
     offset: "int" = betterproto2.field(1, betterproto2.TYPE_UINT32)
 
@@ -172,6 +236,22 @@ class ListTransactionsResponse(betterproto2.Message):
 default_message_pool.register_message(
     "pmwallet.v1", "ListTransactionsResponse", ListTransactionsResponse
 )
+
+
+@dataclass(eq=False, repr=False)
+class MiningProgress(betterproto2.Message):
+    miner_address: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    height: "int" = betterproto2.field(2, betterproto2.TYPE_UINT64)
+
+    nonce: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
+
+    hash: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    attempts: "int" = betterproto2.field(5, betterproto2.TYPE_UINT64)
+
+
+default_message_pool.register_message("pmwallet.v1", "MiningProgress", MiningProgress)
 
 
 @dataclass(eq=False, repr=False)
@@ -343,6 +423,27 @@ class NodeServiceStub:
             ListTransactionsResponse.FromString,
         )(message)
 
+    def get_mining_progress(
+        self, message: "GetMiningProgressRequest | None" = None
+    ) -> "GetMiningProgressResponse":
+
+        if message is None:
+            message = GetMiningProgressRequest()
+
+        return self._channel.unary_unary(
+            "/pmwallet.v1.NodeService/GetMiningProgress",
+            GetMiningProgressRequest.SerializeToString,
+            GetMiningProgressResponse.FromString,
+        )(message)
+
+    def list_blocks(self, message: "ListBlocksRequest") -> "ListBlocksResponse":
+
+        return self._channel.unary_unary(
+            "/pmwallet.v1.NodeService/ListBlocks",
+            ListBlocksRequest.SerializeToString,
+            ListBlocksResponse.FromString,
+        )(message)
+
 
 class NodeServiceBase(betterproto2_grpclib.ServiceBase):
     async def get_balance(self, message: "GetBalanceRequest") -> "GetBalanceResponse":
@@ -374,6 +475,16 @@ class NodeServiceBase(betterproto2_grpclib.ServiceBase):
     async def list_transactions(
         self, message: "ListTransactionsRequest"
     ) -> "ListTransactionsResponse":
+
+        raise grpclib.GRPCError(grpclib.const.Status.UNIMPLEMENTED)
+
+    async def get_mining_progress(
+        self, message: "GetMiningProgressRequest"
+    ) -> "GetMiningProgressResponse":
+
+        raise grpclib.GRPCError(grpclib.const.Status.UNIMPLEMENTED)
+
+    async def list_blocks(self, message: "ListBlocksRequest") -> "ListBlocksResponse":
 
         raise grpclib.GRPCError(grpclib.const.Status.UNIMPLEMENTED)
 
@@ -426,6 +537,22 @@ class NodeServiceBase(betterproto2_grpclib.ServiceBase):
         response = await self.list_transactions(request)
         await stream.send_message(response)
 
+    async def __rpc_get_mining_progress(
+        self, stream: "grpclib.server.Stream[GetMiningProgressRequest, GetMiningProgressResponse]"
+    ) -> None:
+        request = await stream.recv_message()
+        assert request is not None
+        response = await self.get_mining_progress(request)
+        await stream.send_message(response)
+
+    async def __rpc_list_blocks(
+        self, stream: "grpclib.server.Stream[ListBlocksRequest, ListBlocksResponse]"
+    ) -> None:
+        request = await stream.recv_message()
+        assert request is not None
+        response = await self.list_blocks(request)
+        await stream.send_message(response)
+
     def __mapping__(self) -> "dict[str, grpclib.const.Handler]":
         return {
             "/pmwallet.v1.NodeService/GetBalance": grpclib.const.Handler(
@@ -463,5 +590,17 @@ class NodeServiceBase(betterproto2_grpclib.ServiceBase):
                 grpclib.const.Cardinality.UNARY_UNARY,
                 ListTransactionsRequest,
                 ListTransactionsResponse,
+            ),
+            "/pmwallet.v1.NodeService/GetMiningProgress": grpclib.const.Handler(
+                self.__rpc_get_mining_progress,
+                grpclib.const.Cardinality.UNARY_UNARY,
+                GetMiningProgressRequest,
+                GetMiningProgressResponse,
+            ),
+            "/pmwallet.v1.NodeService/ListBlocks": grpclib.const.Handler(
+                self.__rpc_list_blocks,
+                grpclib.const.Cardinality.UNARY_UNARY,
+                ListBlocksRequest,
+                ListBlocksResponse,
             ),
         }

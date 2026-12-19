@@ -17,7 +17,7 @@ use ratatui::crossterm::{
 use std::{
     io::{self, IsTerminal},
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::task::JoinHandle;
 use tonic::codegen::http::Uri;
@@ -183,6 +183,7 @@ struct App {
     ping: PingChecks,
     generating: Option<JoinHandle<io::Result<PathBuf>>>,
     dashboard: Dashboard,
+    animation_epoch: Instant,
 }
 
 pub async fn run(mut nodes: Vec<String>, path: PathBuf) -> Result<(), ClientError> {
@@ -208,11 +209,13 @@ pub async fn run(mut nodes: Vec<String>, path: PathBuf) -> Result<(), ClientErro
         ping: PingChecks::new(),
         generating: None,
         dashboard: Dashboard::new(),
+        animation_epoch: Instant::now(),
     };
     let mut terminal = ratatui::try_init()?;
     let result = async {
         execute!(io::stdout(), EnableBracketedPaste)?;
         let mut redraw = true;
+        let mut last_animation = Instant::now();
         loop {
             let probes_changed = app.ping.update(&app.nodes.entries);
             let key_created = app.finish_key().await;
@@ -229,9 +232,13 @@ pub async fn run(mut nodes: Vec<String>, path: PathBuf) -> Result<(), ClientErro
                 .dashboard
                 .update(endpoint.map(String::as_str), app.screen == Screen::Main)
                 .await;
-            if redraw || probes_changed || key_created || dashboard_changed {
+            let animate =
+                app.screen == Screen::Main && (app.dashboard.mining || app.dashboard.blockchain);
+            let animation_due = animate && last_animation.elapsed() >= Duration::from_millis(120);
+            if redraw || probes_changed || key_created || dashboard_changed || animation_due {
                 terminal.draw(|frame| view::render(frame, &app))?;
                 redraw = false;
+                last_animation = Instant::now();
             }
             if !event::poll(Duration::from_millis(70))? {
                 continue;
@@ -310,6 +317,10 @@ impl App {
         self.notice = None;
         match key {
             KeyCode::Char('t') => self.dashboard.toggle_transactions(),
+            KeyCode::Char('m') => self.dashboard.toggle_mining(),
+            KeyCode::Char('b') => self.dashboard.toggle_blockchain(),
+            KeyCode::PageDown if self.dashboard.blockchain => self.dashboard.page_blocks(true),
+            KeyCode::PageUp if self.dashboard.blockchain => self.dashboard.page_blocks(false),
             KeyCode::Char('u') => {
                 if self
                     .keys
@@ -425,7 +436,8 @@ impl App {
         }
         match self.dialog.as_mut() {
             Some(Dialog::Node(form)) => match key.code {
-                KeyCode::Tab | KeyCode::BackTab => form.edit_port = !form.edit_port,
+                KeyCode::Up => form.edit_port = false,
+                KeyCode::Down => form.edit_port = true,
                 KeyCode::Backspace => {
                     form.input().pop();
                 }
@@ -442,6 +454,7 @@ impl App {
                         input.push(ch);
                     }
                 }
+                KeyCode::Enter if !form.edit_port => form.edit_port = true,
                 KeyCode::Enter => match form.endpoint() {
                     Ok(endpoint) => {
                         self.nodes.add(endpoint);
@@ -462,8 +475,8 @@ impl App {
                 }
             }
             Some(Dialog::NewKey(form)) => match key.code {
-                KeyCode::Tab => form.field = (form.field + 1) % 3,
-                KeyCode::BackTab => form.field = (form.field + 2) % 3,
+                KeyCode::Up => form.field = form.field.saturating_sub(1),
+                KeyCode::Down => form.field = (form.field + 1).min(2),
                 KeyCode::Backspace => {
                     form.input().pop();
                 }
@@ -480,6 +493,7 @@ impl App {
                         input.push(ch);
                     }
                 }
+                KeyCode::Enter if form.field < 2 => form.field += 1,
                 KeyCode::Enter => match form.path() {
                     Ok(path) => {
                         let password = std::mem::take(&mut form.password);
@@ -495,8 +509,8 @@ impl App {
                 _ => {}
             },
             Some(Dialog::Transfer(form)) => match key.code {
-                KeyCode::Tab => form.field = (form.field + 1) % 3,
-                KeyCode::BackTab => form.field = (form.field + 2) % 3,
+                KeyCode::Up => form.field = form.field.saturating_sub(1),
+                KeyCode::Down => form.field = (form.field + 1).min(2),
                 KeyCode::Backspace => {
                     form.input().pop();
                 }
@@ -513,6 +527,7 @@ impl App {
                         input.push(ch);
                     }
                 }
+                KeyCode::Enter if form.field < 2 => form.field += 1,
                 KeyCode::Enter => {
                     let node = self
                         .nodes

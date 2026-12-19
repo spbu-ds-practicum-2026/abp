@@ -2,11 +2,13 @@ use crate::{
     api::{ClientError, NodeClient, recipient_address},
     keychain::KeychainStore,
     pmwallet_proto::{
-        GetBalanceRequest, GetBalanceResponse, GetNodeStatsRequest, GetNodeStatsResponse,
+        GetBalanceRequest, GetBalanceResponse, GetMiningProgressRequest, GetMiningProgressResponse,
+        GetNodeStatsRequest, GetNodeStatsResponse, ListBlocksRequest, ListBlocksResponse,
         ListTransactionsRequest, ListTransactionsResponse, node_service_client::NodeServiceClient,
     },
 };
 use std::{
+    collections::VecDeque,
     io,
     path::PathBuf,
     time::{Duration, Instant},
@@ -19,13 +21,23 @@ const REFRESH: Duration = Duration::from_secs(2);
 
 pub(super) struct Dashboard {
     pub stats: Option<Result<GetNodeStatsResponse, String>>,
+    pub cpu_samples: VecDeque<f64>,
     pub history: Option<Result<ListTransactionsResponse, String>>,
+    pub progress: Option<Result<GetMiningProgressResponse, String>>,
+    pub blocks: Option<Result<ListBlocksResponse, String>>,
+    pub blockchain: bool,
     pub transactions: bool,
+    pub mining: bool,
     pub offset: u32,
     pub cursor: usize,
     pub submitted: Option<Result<String, String>>,
     stats_job: Option<JoinHandle<Result<GetNodeStatsResponse, ClientError>>>,
     history_job: Option<JoinHandle<Result<ListTransactionsResponse, ClientError>>>,
+    progress_job: Option<JoinHandle<Result<GetMiningProgressResponse, ClientError>>>,
+    blocks_job: Option<JoinHandle<Result<ListBlocksResponse, ClientError>>>,
+    next_progress: Instant,
+    next_blocks: Instant,
+    pub block_offset: u64,
     send_job: Option<JoinHandle<Result<String, ClientError>>>,
     next_stats: Instant,
     next_history: Instant,
@@ -34,6 +46,7 @@ pub(super) struct Dashboard {
     pub wallet_balance: Option<Result<GetBalanceResponse, String>>,
     wallet_job: Option<JoinHandle<Result<Vec<u8>, ClientError>>>,
     balance_job: Option<JoinHandle<Result<GetBalanceResponse, ClientError>>>,
+    next_balance: Instant,
 }
 
 impl Dashboard {
@@ -41,12 +54,22 @@ impl Dashboard {
         Self {
             stats: None,
             history: None,
+            progress: None,
+            blocks: None,
+            blockchain: true,
             transactions: false,
+            mining: true,
+            cpu_samples: VecDeque::with_capacity(32),
             offset: 0,
             cursor: 0,
             submitted: None,
             stats_job: None,
             history_job: None,
+            progress_job: None,
+            blocks_job: None,
+            next_progress: Instant::now(),
+            next_blocks: Instant::now(),
+            block_offset: 0,
             send_job: None,
             next_stats: Instant::now(),
             next_history: Instant::now(),
@@ -55,6 +78,7 @@ impl Dashboard {
             wallet_balance: None,
             wallet_job: None,
             balance_job: None,
+            next_balance: Instant::now(),
         }
     }
 
@@ -63,10 +87,22 @@ impl Dashboard {
             job.abort();
         }
         self.stats = None;
+        self.cpu_samples.clear();
+        if let Some(job) = self.progress_job.take() {
+            job.abort();
+        }
+        if let Some(job) = self.blocks_job.take() {
+            job.abort();
+        }
+        self.progress = None;
+        self.blocks = None;
+        self.next_progress = Instant::now();
+        self.next_blocks = Instant::now();
         if let Some(job) = self.balance_job.take() {
             job.abort();
         }
         self.wallet_balance = None;
+        self.next_balance = Instant::now();
         self.next_stats = Instant::now();
         self.offset = 0;
         self.reload_history();
@@ -85,11 +121,13 @@ impl Dashboard {
         self.wallet_path = path.cloned();
         self.wallet_address = None;
         self.wallet_balance = None;
+        self.next_balance = Instant::now();
     }
 
     pub fn unlock_wallet(&mut self, path: PathBuf, password: String) {
         self.wallet_balance = None;
         self.wallet_address = None;
+        self.next_balance = Instant::now();
         self.wallet_job = Some(tokio::spawn(async move {
             tokio::task::spawn_blocking(move || {
                 let key = KeychainStore::new(path).read_key(&password)?;
@@ -111,7 +149,33 @@ impl Dashboard {
     pub fn toggle_transactions(&mut self) {
         self.transactions = !self.transactions;
         if self.transactions {
+            self.blockchain = false;
             self.reload_history();
+        }
+    }
+
+    pub fn toggle_mining(&mut self) {
+        self.mining = !self.mining;
+    }
+
+    pub fn toggle_blockchain(&mut self) {
+        self.blockchain = !self.blockchain;
+        if self.blockchain {
+            self.transactions = false;
+        }
+        self.next_blocks = Instant::now();
+    }
+
+    pub fn page_blocks(&mut self, forward: bool) {
+        self.block_offset = if forward {
+            self.block_offset.saturating_add(20)
+        } else {
+            self.block_offset.saturating_sub(20)
+        };
+        self.next_blocks = Instant::now();
+        self.blocks = None;
+        if let Some(job) = self.blocks_job.take() {
+            job.abort();
         }
     }
 
@@ -153,6 +217,10 @@ impl Dashboard {
 
     pub fn wallet_unlocked(&self) -> bool {
         self.wallet_address.is_some()
+    }
+
+    pub fn wallet_unlocking(&self) -> bool {
+        self.wallet_job.is_some()
     }
 
     pub fn send(
@@ -222,6 +290,30 @@ impl Dashboard {
         }
         if self.stats_job.as_ref().is_some_and(JoinHandle::is_finished) {
             self.stats = Some(finish(self.stats_job.take().unwrap()).await);
+            if let Some(Ok(stats)) = &self.stats
+                && let Some(cpu) = stats.cpu_percent
+            {
+                if self.cpu_samples.len() == 32 {
+                    self.cpu_samples.pop_front();
+                }
+                self.cpu_samples.push_back(cpu);
+            }
+            changed = true;
+        }
+        if self
+            .progress_job
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+        {
+            self.progress = Some(finish(self.progress_job.take().unwrap()).await);
+            changed = true;
+        }
+        if self
+            .blocks_job
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+        {
+            self.blocks = Some(finish(self.blocks_job.take().unwrap()).await);
             changed = true;
         }
         if self
@@ -240,6 +332,35 @@ impl Dashboard {
             return changed;
         };
         let now = Instant::now();
+        if self.mining && self.progress_job.is_none() && now >= self.next_progress {
+            self.next_progress = now + Duration::from_millis(500);
+            let endpoint = endpoint.to_owned();
+            self.progress_job = Some(tokio::spawn(async move {
+                timed(async move {
+                    let mut node = NodeServiceClient::connect(endpoint).await?;
+                    Ok(node
+                        .get_mining_progress(GetMiningProgressRequest {})
+                        .await?
+                        .into_inner())
+                })
+                .await
+            }));
+        }
+        if self.blockchain && self.blocks_job.is_none() && now >= self.next_blocks {
+            self.next_blocks = now + REFRESH;
+            let endpoint = endpoint.to_owned();
+            let offset = self.block_offset;
+            self.blocks_job = Some(tokio::spawn(async move {
+                timed(async move {
+                    let mut node = NodeServiceClient::connect(endpoint).await?;
+                    Ok(node
+                        .list_blocks(ListBlocksRequest { offset, limit: 20 })
+                        .await?
+                        .into_inner())
+                })
+                .await
+            }));
+        }
         if self.stats_job.is_none() && now >= self.next_stats {
             self.next_stats = now + REFRESH;
             let endpoint = endpoint.to_owned();
@@ -254,7 +375,8 @@ impl Dashboard {
                 .await
             }));
         }
-        if self.balance_job.is_none() && self.wallet_address.is_some() && now >= self.next_stats {
+        if self.balance_job.is_none() && self.wallet_address.is_some() && now >= self.next_balance {
+            self.next_balance = now + REFRESH;
             let endpoint = endpoint.to_owned();
             let address = self.wallet_address.clone().unwrap();
             self.balance_job = Some(tokio::spawn(async move {
