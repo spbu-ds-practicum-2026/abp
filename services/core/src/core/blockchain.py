@@ -1,7 +1,9 @@
 from dataclasses import dataclass
+from time import time
 
 from .block import BLOCK_REWARD, MAX_BLOCK_TRANSACTIONS, Block, calculate_merkle_root
 from .core_types import TXID
+from .difficulty import SCALE
 from .transaction import TxOutput, UTXOSet, VerifySignature, is_valid_address
 
 type Outpoint = tuple[TXID, int]
@@ -93,7 +95,9 @@ class Blockchain:
             undo_by_hash[current.block_hash.hex()] = self._apply_block(current, previous, staged)
             previous = current
 
-        if height <= state.tip.header.height:
+        if sum(b.header.block_work for b in attached) <= sum(
+            entry.block.header.block_work for entry in detached
+        ):
             return None
         return ChainUpdate(
             state.tip.block_hash.hex(),
@@ -111,7 +115,20 @@ class Blockchain:
             raise ValueError("Высота блока должна быть на единицу больше предыдущей")
         if header.prev_hash != parent.block_hash.hex():
             raise ValueError("Блок ссылается не на переданного родителя")
-        if header.difficulty_bits != previous_header.difficulty_bits:
+        if header.version == 2:
+            expected = previous_header.next_work()
+            if (
+                header.work != expected
+                or header.difficulty_bits != (expected // SCALE).bit_length() - 1
+                or header.elapsed != previous_header.next_elapsed(header.timestamp)
+                or (previous_header.version == 1 and previous_header.difficulty_bits == 0)
+            ):
+                raise ValueError("Сложность блока не соответствует расчёту")
+            if header.timestamp > int(time()) + 15:
+                raise ValueError("Время блока слишком далеко в будущем")
+        elif header.version != 1 or previous_header.version != 1:
+            raise ValueError("Недопустимая версия блока")
+        elif header.difficulty_bits != previous_header.difficulty_bits:
             raise ValueError("Сложность блока не совпадает со сложностью цепочки")
         if header.timestamp < previous_header.timestamp:
             raise ValueError("Время блока меньше времени предыдущего блока")

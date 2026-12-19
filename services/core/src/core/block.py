@@ -2,6 +2,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
+from .difficulty import MAX_WORK, SCALE, TARGET_SECONDS, retarget
 from .transaction import Transaction, TxOutput, UTXOSet, is_valid_address
 
 BLOCK_REWARD = 50
@@ -38,6 +39,21 @@ class BlockHeader:
     difficulty_bits: int
     nonce: int
     version: int = 1  # Версия блока
+    work: int = 0
+    elapsed: int = 0
+
+    @property
+    def block_work(self) -> int:
+        return self.work if self.version == 2 else SCALE << self.difficulty_bits
+
+    def next_work(self) -> int:
+        if self.version == 1:
+            return self.block_work
+        return retarget(self.work, self.elapsed)
+
+    def next_elapsed(self, timestamp: int) -> int:
+        # Genesis and legacy timestamps must not distort the first adjustment.
+        return timestamp - self.timestamp if self.version == 2 else TARGET_SECONDS
 
     def to_bytes(self) -> bytes:
         data = {
@@ -50,6 +66,8 @@ class BlockHeader:
             "nonce": self.nonce,
         }
 
+        if self.version == 2:
+            data.update(work=self.work, elapsed=self.elapsed)
         text = json.dumps(
             data,
             sort_keys=True,
@@ -67,7 +85,14 @@ class BlockHeader:
         # difficulty_bits — число нулевых битов в начале хеша.
         if not 0 <= self.difficulty_bits <= 256:
             return False
-        target = 1 << (256 - self.difficulty_bits)
+        if self.version == 2:
+            if not SCALE <= self.work <= MAX_WORK:
+                return False
+            target = MAX_WORK // self.work
+        elif self.version == 1:
+            target = 1 << (256 - self.difficulty_bits)
+        else:
+            return False
         return int.from_bytes(self.block_hash, "big") < target
 
 
@@ -120,6 +145,8 @@ class Block:
             raise ValueError("Блок должен содержать заголовок и список транзакций")  # noqa: TRY004
 
         integer_fields = ("version", "height", "timestamp", "difficulty_bits", "nonce")
+        if header.get("version") == 2:
+            integer_fields += ("work", "elapsed")
         hash_fields = ("prev_hash", "tx_root")
         if header.keys() != set(integer_fields + hash_fields):
             raise ValueError("В заголовке блока неверный набор полей")

@@ -3,6 +3,7 @@ from time import time
 from typing import Protocol
 
 from .block import BLOCK_REWARD, MAX_BLOCK_TRANSACTIONS, Block, BlockHeader, calculate_merkle_root
+from .difficulty import MAX_WORK, SCALE
 from .transaction import Transaction, TxOutput
 
 
@@ -18,6 +19,11 @@ class Miner:
         bits = block.header.difficulty_bits
         if type(bits) is not int or not 0 <= bits <= 256:
             raise ValueError("Сложность должна быть целым числом от 0 до 256")
+
+        if block.header.version not in (1, 2) or (
+            block.header.version == 2 and not SCALE <= block.header.work <= MAX_WORK
+        ):
+            raise ValueError("Некорректная версия или сложность шаблона")
 
         while not block.has_valid_proof():
             if self.progress is not None and block.header.nonce % 4096 == 0:
@@ -45,12 +51,19 @@ class Miner:
         )
         # Награда тоже входит в дерево Меркла и защищена Proof of Work блока.
         transactions = (coinbase, *regular_transactions[:MAX_BLOCK_TRANSACTIONS])
+        timestamp = max(int(time()), parent.header.timestamp)
+        # Zero-difficulty networks deliberately skip PoW (tests and demos).
+        adaptive = parent.header.version == 2 or parent.header.difficulty_bits != 0
+        work = parent.header.next_work() if adaptive else 0
         header = BlockHeader(
             height=parent.header.height + 1,
             prev_hash=parent.block_hash.hex(),
             tx_root=calculate_merkle_root(transactions),
-            timestamp=max(int(time()), parent.header.timestamp),
-            difficulty_bits=parent.header.difficulty_bits,
+            timestamp=timestamp,
+            version=2 if adaptive else 1,
+            work=work,
+            elapsed=parent.header.next_elapsed(timestamp) if adaptive else 0,
+            difficulty_bits=(work // SCALE).bit_length() - 1 if adaptive else 0,
             nonce=0,
         )
         return Block(header, transactions)

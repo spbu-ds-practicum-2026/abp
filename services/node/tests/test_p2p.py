@@ -2,8 +2,10 @@ import asyncio
 import hashlib
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -105,8 +107,15 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             ):
                 load_config()
 
-    def test_p2p_is_disabled_by_default(self):
+    def test_default_watches_seed_file_without_listening(self):
         with patch.dict(os.environ, {}, clear=True):
+            config = load_config()
+        self.assertTrue(config.p2p_enabled)
+        self.assertEqual(config.p2p_port, 0)
+        self.assertEqual(config.p2p_seeds_file, "p2p-seeds.txt")
+
+    def test_p2p_can_be_disabled(self):
+        with patch.dict(os.environ, {"P2P_SEEDS_FILE": ""}, clear=True):
             config = load_config()
         self.assertFalse(config.p2p_enabled)
         self.assertEqual(config.p2p_port, 0)
@@ -122,7 +131,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
         genesis.write_text(json.dumps({hashlib.sha256(self.public).hexdigest(): 100}))
         self.genesis = str(genesis)
 
-    async def node(self, name, genesis=None, *, outbound_only=False, node_name=""):
+    async def node(self, name, genesis=None, *, outbound_only=False, node_name="", bits=0):
         shard = f"unix:{self.root / (name + '.sock')}"
         allocation = self.root / (name + ".json")
         allocation.write_text(
@@ -134,7 +143,7 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             allocation_file=str(allocation),
             local_shard_port=0,
             genesis_file=genesis or self.genesis,
-            genesis_difficulty_bits=0,
+            genesis_difficulty_bits=bits,
             node_name=node_name,
         )
         container = await self.enterAsyncContext(make_async_container(NodeProvider(cfg)))
@@ -158,6 +167,71 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(8):
             while not await condition():
                 await asyncio.sleep(0.05)
+
+    async def test_late_seed_file_and_unavailable_bootstrap(self):
+        source, bootstrap = await self.node("late")
+        address = bootstrap.advertised_peer
+        await bootstrap.close()
+        store, peer = await self.node("isolated", outbound_only=True)
+        peer.seeds_file = self.root / "peers.txt"
+        block = Miner().build_next_block(await store.get_tip_block(), (), "cd" * 32)
+        self.assertTrue(await store.submit_mined_block(block))
+        peer.seeds_file.write_text(f"bad address, {address}")
+
+        async def offline():
+            return address in peer.failures
+
+        await self.until(offline)
+        bootstrap.port = address.port
+        await bootstrap.start()
+
+        async def caught_up():
+            return await source.get_tip_hash() == block.block_hash
+
+        await self.until(caught_up)
+        self.assertNotIn(address, peer.failures)
+        await bootstrap.close()
+        await self.until(offline)
+        await bootstrap.start()
+
+        async def connected():
+            return bootstrap.node_id in peer.sessions
+
+        await self.until(connected)
+
+    async def test_restore_missing_tip_by_exact_hash(self):
+        source, pa = await self.node("complete")
+        store, pb = await self.node("damaged")
+        block = Miner().build_next_block(await source.get_tip_block(), (), "ab" * 32)
+        for node in (source, store):
+            self.assertTrue(await node.submit_mined_block(block))
+        with closing(sqlite3.connect(self.root / "damaged-shard.db")) as db:
+            db.execute("DELETE FROM blocks WHERE height = 1")
+            db.commit()
+        wrong = Miner().build_next_block(block, (), "ab" * 32)
+        with self.assertRaises(ValueError):
+            await store.restore_tip(wrong, block.block_hash)
+        await self.connect_stream(pa, pb)
+        self.assertEqual((await store.get_tip_block()).to_bytes(), block.to_bytes())
+
+    async def test_shorter_heavier_branch_syncs(self):
+        fast, pa = await self.node("fast", bits=4)
+        slow, pb = await self.node("slow", bits=4)
+        miner = Miner()
+        for store, times, recipient in (
+            (fast, [100, 101, 102, 103], "ab" * 32),
+            (slow, [100, 200, 300, 400, 500], "cd" * 32),
+        ):
+            for timestamp in times:
+                with patch("core.miner.time", return_value=timestamp):
+                    block = miner.build_next_block(await store.get_tip_block(), (), recipient)
+                miner.mine(block)
+                self.assertTrue(await store.submit_mined_block(block))
+        await self.connect_stream(pa, pb)
+        self.assertEqual((await slow.get_tip_header()).height, 4)
+        self.assertEqual(await slow.get_tip_hash(), await fast.get_tip_hash())
+        self.assertEqual((await slow.get_balance(bytes.fromhex("ab" * 32)))[0], 200)
+        self.assertEqual((await slow.get_balance(bytes.fromhex("cd" * 32)))[0], 0)
 
     async def test_propagates_transactions_and_blocks(self):
         a, pa = await self.node("a")
