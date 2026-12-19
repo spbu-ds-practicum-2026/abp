@@ -21,6 +21,12 @@
 !services/miner/pyproject.toml
 !services/miner/src/
 !services/miner/src/**
+!services/client/
+!services/client/Cargo.toml
+!services/client/Cargo.lock
+!services/client/build.rs
+!services/client/src/
+!services/client/src/**
 services/node/src/node/grpc/generated/
 services/shard/src/shard/generated/**/*_pb2*.py
 **/__pycache__/
