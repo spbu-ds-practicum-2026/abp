@@ -16,8 +16,12 @@ from core.transaction import Transaction, TxOutput
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from dature.errors import DatureConfigError
 from dishka import make_async_container
+from grpclib import GRPCError
+from grpclib.const import Status
 from node.config import NodeConfig, load_config
 from node.di import NodeProvider
+from node.grpc.generated.pmwallet.mining.v1 import GetBlockTemplateRequest
+from node.grpc.mining_service import MiningService
 from node.p2p.address import MAX_PEERS, PeerAddress
 from node.p2p.service import P2PService, receive, send
 from node.storage.mempool import Mempool
@@ -213,6 +217,48 @@ class P2PTest(unittest.IsolatedAsyncioTestCase):
             await store.restore_tip(wrong, block.block_hash)
         await self.connect_stream(pa, pb)
         self.assertEqual((await store.get_tip_block()).to_bytes(), block.to_bytes())
+
+    async def test_peers_with_missing_tips_stay_connected_until_recovery(self):
+        source, healthy = await self.node("healthy")
+        seed, bootstrap = await self.node("bootstrap")
+        store, peer = await self.node("recovering", outbound_only=True)
+        block = Miner().build_next_block(await source.get_tip_block(), (), "ab" * 32)
+        for node in (source, seed, store):
+            self.assertTrue(await node.submit_mined_block(block))
+        for name in ("bootstrap", "recovering"):
+            with closing(sqlite3.connect(self.root / f"{name}-shard.db")) as db:
+                db.execute("DELETE FROM blocks WHERE height = 1")
+                db.commit()
+        mining = MiningService(store)
+        request = GetBlockTemplateRequest(miner_address="ab" * 32)
+        with self.assertRaises(GRPCError) as error:
+            await mining.get_block_template(request)
+        self.assertEqual(error.exception.status, Status.UNAVAILABLE)
+        self.assertEqual(
+            await bootstrap._respond({"type": "get_blocks", "hash": block.block_hash.hex()}),
+            {"block": None},
+        )
+
+        peer.peers.add(bootstrap.advertised_peer)
+
+        async def connected():
+            return bootstrap.node_id in peer.sessions
+
+        await self.until(connected)
+        original_session = peer.sessions[bootstrap.node_id]
+        bootstrap_session = bootstrap.sessions[peer.node_id]
+        self.assertFalse(original_session.initialized)
+        peer.peers.add(healthy.advertised_peer)
+
+        async def recovered():
+            return original_session.initialized and bootstrap_session.initialized
+
+        await self.until(recovered)
+        self.assertIs(peer.sessions[bootstrap.node_id], original_session)
+        self.assertEqual((await store.get_tip_block()).to_bytes(), block.to_bytes())
+        self.assertEqual((await seed.get_tip_block()).to_bytes(), block.to_bytes())
+        template = await mining.get_block_template(request)
+        self.assertEqual(Block.from_bytes(template.block).header.prev_hash, block.block_hash.hex())
 
     async def test_shorter_heavier_branch_syncs(self):
         fast, pa = await self.node("fast", bits=4)

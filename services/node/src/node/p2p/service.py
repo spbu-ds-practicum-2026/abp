@@ -341,7 +341,12 @@ class P2PService:
                     or any(c not in "0123456789abcdef" for c in key)
                 ):
                     raise ProtocolError("Invalid parent hash")
-                parent = await self.store.read_block(bytes.fromhex(key))
+                try:
+                    parent = await self.store.read_block(bytes.fromhex(key))
+                except grpc.aio.AioRpcError as error:
+                    if error.code() != grpc.StatusCode.NOT_FOUND:
+                        raise
+                    return {"block": None}
                 return {"block": None if parent is None else json.loads(parent.to_bytes())}
             case "block":
                 height = request.get("height")
@@ -587,9 +592,13 @@ class P2PService:
                 if error.code() != grpc.StatusCode.NOT_FOUND:
                     raise
                 reply = await link.request({"type": "get_blocks", "hash": tip.hex()})
-                if reply.get("block") is not None:
-                    restored = Block.from_bytes(json.dumps(reply["block"]).encode())
-                    await self.store.restore_tip(restored, tip)
+                payload = reply.get("block")
+                if payload is None:
+                    # A different peer may have the body. Keep this session open and retry on heartbeat.
+                    log.debug("Peer does not have the missing tip", height=local, tip=tip.hex())
+                    return
+                restored = Block.from_bytes(json.dumps(payload).encode())
+                await self.store.restore_tip(restored, tip)
         if height > local or (
             link.remote_tip
             and link.remote_tip != tip.hex()
