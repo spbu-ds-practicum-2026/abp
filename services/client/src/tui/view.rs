@@ -451,7 +451,7 @@ fn dialog(frame: &mut Frame, area: Rect, title: &'static str, width: u16, height
     panel(frame, bounds, title, MAGENTA)
 }
 
-fn panel(frame: &mut Frame, area: Rect, title: &'static str, border: Color) -> Rect {
+fn panel(frame: &mut Frame, area: Rect, title: &str, border: Color) -> Rect {
     let block = Block::default()
         .title(Line::styled(format!(" {title} "), accent(TEXT)))
         .borders(Borders::ALL)
@@ -548,14 +548,23 @@ fn dashboard(frame: &mut Frame, area: Rect, app: &App) {
             || "Selected wallet".to_owned(),
             |name| name.to_string_lossy().into_owned(),
         );
-    let inner = panel(frame, wallet, "Selected wallet", MAGENTA);
-    let wallet_lines = match &app.dashboard.wallet_balance {
+    let address = app.dashboard.wallet_address();
+    let title = if address.is_some() {
+        format!("Wallet address · {wallet_title}")
+    } else {
+        "Selected wallet".to_owned()
+    };
+    let inner = panel(frame, wallet, &title, MAGENTA);
+    let mut wallet_lines = Vec::new();
+    if let Some(bytes) = address {
+        wallet_lines.push(Line::styled(
+            crate::transaction::hex(bytes),
+            accent(MAGENTA),
+        ));
+    }
+    wallet_lines.extend(match &app.dashboard.wallet_balance {
         Some(Ok(balance)) => vec![
-            Line::styled(wallet_title.as_str(), Style::new().fg(MUTED)),
-            Line::from(vec![
-                Span::styled("Balance  ", accent(MAGENTA)),
-                Span::raw(format!("{} coins", balance.balance)),
-            ]),
+            Line::from(format!("Balance  {} coins", balance.balance)),
             Line::from(format!("At block {}", balance.block_height)),
         ],
         Some(Err(error)) => vec![Line::styled(error.as_str(), Style::new().fg(RED))],
@@ -563,19 +572,19 @@ fn dashboard(frame: &mut Frame, area: Rect, app: &App) {
             "Decrypting wallet key…",
             Style::new().fg(MAGENTA),
         )],
-        None if app.dashboard.wallet_unlocked() => {
+        None if address.is_some() => {
             vec![Line::styled("Reading balance…", Style::new().fg(MUTED))]
         }
         None if wallet_title != "Selected wallet" => vec![
             Line::styled(wallet_title.as_str(), Style::new().fg(MUTED)),
-            Line::styled("Unlock to view balance", Style::new().fg(MUTED)),
+            Line::styled("Unlock for address and balance", Style::new().fg(MUTED)),
             Line::from("Press [u] and enter password"),
         ],
         None => vec![Line::styled(
             "Choose a key in Setup",
             Style::new().fg(MUTED),
         )],
-    };
+    });
     frame.render_widget(
         Paragraph::new(wallet_lines).wrap(Wrap { trim: true }),
         inner,
@@ -639,16 +648,16 @@ fn dashboard(frame: &mut Frame, area: Rect, app: &App) {
         if app.dashboard.mining {
             mining_panel(frame, mining_area, app);
         }
-    } else if app.dashboard.transactions || app.dashboard.mining {
+    } else if app.dashboard.mining && !app.dashboard.transactions {
+        mining_panel(frame, history, app);
+    } else if app.dashboard.transactions {
         let [transaction_area, mining_area] = Layout::horizontal([
             Constraint::Percentage(if app.dashboard.mining { 68 } else { 100 }),
             Constraint::Percentage(if app.dashboard.mining { 32 } else { 0 }),
         ])
         .areas(history);
-        if app.dashboard.transactions {
-            let inner = panel(frame, transaction_area, "Transactions", MAGENTA);
-            transactions(frame, inner, app);
-        }
+        let inner = panel(frame, transaction_area, "Transactions", MAGENTA);
+        transactions(frame, inner, app);
         if app.dashboard.mining {
             mining_panel(frame, mining_area, app);
         }
@@ -658,7 +667,16 @@ fn dashboard(frame: &mut Frame, area: Rect, app: &App) {
 fn mining_panel(frame: &mut Frame, mining_area: Rect, app: &App) {
     let inner = panel(frame, mining_area, "Mining status", GREEN);
     let phase = (app.animation_epoch.elapsed().as_millis() / 120) as usize;
-    let lines = match &app.dashboard.progress {
+    render_progress(frame, inner, app.dashboard.progress.as_ref(), phase);
+}
+
+fn render_progress(
+    frame: &mut Frame,
+    inner: Rect,
+    progress: Option<&Result<crate::pmwallet_proto::GetMiningProgressResponse, String>>,
+    phase: usize,
+) {
+    let lines = match progress {
         Some(Ok(progress)) if !progress.miners.is_empty() => progress
             .miners
             .iter()
@@ -669,13 +687,14 @@ fn mining_panel(frame: &mut Frame, mining_area: Rect, app: &App) {
                 vec![
                     Line::styled(
                         format!(
-                            "{} Block #{} · miner {}",
+                            "{} Block #{}",
                             ["◐", "◓", "◑", "◒"][phase % 4],
-                            miner.height,
-                            &miner.miner_address[..8]
+                            miner.height
                         ),
                         accent(GREEN),
                     ),
+                    Line::styled("Miner address", Style::new().fg(MUTED)),
+                    Line::styled(miner.miner_address.as_str(), accent(GREEN)),
                     Line::styled(trail, Style::new().fg(MAGENTA)),
                     Line::from(format!("Attempts  {}", miner.attempts)),
                     Line::from(format!("Nonce     {}", miner.nonce)),
@@ -839,4 +858,36 @@ fn short_address(address: &str) -> String {
         return "—".to_owned();
     }
     format!("{}…{}", &address[..8], &address[address.len() - 6..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pmwallet_proto::{GetMiningProgressResponse, MiningProgress};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn narrow_mining_panel_shows_full_reward_address() {
+        let address = "0123456789abcdef".repeat(4);
+        let progress = Ok(GetMiningProgressResponse {
+            miners: vec![MiningProgress {
+                miner_address: address.clone(),
+                ..Default::default()
+            }],
+        });
+        let mut terminal = Terminal::new(TestBackend::new(21, 11)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_progress(frame, frame.area(), Some(&progress), 0);
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().trim())
+            .collect();
+        assert!(text.contains(&format!("Mineraddress{address}")));
+    }
 }

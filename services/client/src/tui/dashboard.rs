@@ -215,8 +215,8 @@ impl Dashboard {
         self.send_job.is_some()
     }
 
-    pub fn wallet_unlocked(&self) -> bool {
-        self.wallet_address.is_some()
+    pub fn wallet_address(&self) -> Option<&[u8]> {
+        self.wallet_address.as_deref()
     }
 
     pub fn wallet_unlocking(&self) -> bool {
