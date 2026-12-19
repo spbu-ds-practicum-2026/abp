@@ -1,9 +1,37 @@
+import os
 import unittest
+from pathlib import Path
 
 from obs.scenarios import Scenarios
 
 
 class TestDemo(unittest.IsolatedAsyncioTestCase):
+    async def test_rust_cli_e2e(self):
+        from obs.cli_scenarios import CliScenarios
+
+        binary = Path(
+            os.environ.get(
+                "PMWALLET_CLI", Path(__file__).resolve().parents[3] / "client/target/debug/client"
+            )
+        )
+        if not binary.is_file():
+            self.skipTest("Rust CLI must be built before running its E2E scenario")
+        events = []
+
+        async def record(*args):
+            events.append(args)
+
+        lab = CliScenarios(record)
+        self.addAsyncCleanup(lab.close)
+        await lab.run("cli")
+        nodes = lab.snapshot()["nodes"]
+        self.assertEqual(len(nodes), 4)
+        self.assertEqual(len({node["hash"] for node in nodes.values()}), 1)
+        self.assertEqual(nodes["N4"]["height"], 17)
+        self.assertEqual(nodes["N4"]["balances"]["A"], 810)
+        self.assertEqual(nodes["N2"]["tx"]["X"]["status"], "REJECTED")
+        self.assertTrue(any(event[2] == "Failover" for event in events))
+
     async def exercise(self, case):
         events = []
 

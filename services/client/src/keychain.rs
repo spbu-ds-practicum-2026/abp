@@ -184,6 +184,20 @@ pub fn public_key(key: &Ed25519KeyPair) -> &[u8] {
 }
 
 pub fn prompt_password(prompt: &str) -> io::Result<String> {
+    if let Some(path) = std::env::var_os("PMWALLET_PASSWORD_FILE") {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = fs::metadata(&path)?;
+        if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::other(
+                "password file must be private to its owner",
+            ));
+        }
+        let mut password = fs::read_to_string(path)?;
+        while password.ends_with('\n') || password.ends_with('\r') {
+            password.pop();
+        }
+        return Ok(password);
+    }
     let mut tty = OpenOptions::new().read(true).write(true).open("/dev/tty")?;
     let original = tcgetattr(&tty)?;
     let mut hidden = original.clone();

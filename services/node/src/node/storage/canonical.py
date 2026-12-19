@@ -24,7 +24,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from node.storage.db import Base
-from node.storage.mempool import Mempool, mempool, rejected_transactions
+from node.storage.mempool import Mempool, rejected_transactions
 
 type SpentOutputs = dict[Outpoint, TxOutput]
 
@@ -125,7 +125,6 @@ CANONICAL_TABLES = [
     canonical_transactions,
     utxos,
     undo_spent_outputs,
-    mempool,
     rejected_transactions,
 ]
 
@@ -243,10 +242,7 @@ class CanonicalState:
         ]
         final_height = staged[-1][0].height
         confirmed = {
-            tx.tx_id
-            for _, block, _ in staged
-            for tx in block.transactions
-            if not tx.is_coinbase
+            tx.tx_id for _, block, _ in staged for tx in block.transactions if not tx.is_coinbase
         }
         async with self._engine.begin() as db:
             await db.exec_driver_sql("BEGIN IMMEDIATE")
@@ -254,8 +250,10 @@ class CanonicalState:
                 return False
             await self._write_chain(db, staged, final_height)
             await self._write_utxos(db, before, after.outputs)
-            await Mempool(db).reconcile(after, confirmed, [])
-            return True
+            pool = Mempool(db)
+            pending = await pool.reconcile(after, confirmed, [])
+        pool.publish(pending)
+        return True
 
     async def consider_tip(
         self,
@@ -278,17 +276,21 @@ class CanonicalState:
             candidate_ref = _BlockRef(candidate_block.header.height, block_hash, expected_tip)
             spent = ({}, *update.undo_by_hash[block_hash.hex()])
             staged = [(candidate_ref, candidate_block, spent)]
+            pending = None
             async with self._engine.begin() as db:
                 await db.exec_driver_sql("BEGIN IMMEDIATE")
                 if await _tip_hash(db) == expected_tip:
                     await self._write_chain(db, staged, candidate_ref.height)
                     await self._write_utxos(db, before, update.utxos.outputs)
-                    await Mempool(db).reconcile(
+                    pool = Mempool(db)
+                    pending = await pool.reconcile(
                         update.utxos,
                         {tx.tx_id for tx in candidate_block.transactions if not tx.is_coinbase},
                         [],
                     )
-                    return True
+            if pending is not None:
+                pool.publish(pending)
+                return True
         while True:
             async with self._engine.begin() as db:
                 await db.exec_driver_sql("BEGIN")
@@ -364,7 +366,8 @@ class CanonicalState:
                     )
                 await self._write_chain(db, staged, candidate.height)
                 await self._write_utxos(db, before, working.outputs)
-                await Mempool(db).reconcile(
+                pool = Mempool(db)
+                pending = await pool.reconcile(
                     working,
                     {
                         tx.tx_id
@@ -374,7 +377,8 @@ class CanonicalState:
                     },
                     [tx for transactions in reversed(orphaned_blocks) for tx in transactions],
                 )
-                return True
+            pool.publish(pending)
+            return True
 
     @staticmethod
     async def _write_chain(

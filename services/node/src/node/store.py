@@ -32,7 +32,7 @@ from node.storage.canonical import (
     undo_spent_outputs,
     utxos,
 )
-from node.storage.mempool import Mempool, mempool, rejected_transactions
+from node.storage.mempool import Mempool, rejected_transactions
 from node.storage.peers import known_peers, node_identity
 
 log = structlog.get_logger("node.store")
@@ -437,6 +437,15 @@ class NodeStore:
         recipient: str,
         amount: int,
     ) -> Transaction:
+        async with self._commit_lock:
+            return await self._prepare_transaction(public_key, recipient, amount)
+
+    async def _prepare_transaction(
+        self,
+        public_key: bytes,
+        recipient: str,
+        amount: int,
+    ) -> Transaction:
         if len(public_key) != 32:
             raise InvalidTransactionError("Публичный ключ Ed25519 должен содержать 32 байта")
         _decode_sha256_hex(recipient)
@@ -472,6 +481,10 @@ class NodeStore:
         return Transaction(tuple(inputs), tuple(outputs))
 
     async def submit_transaction(self, transaction: Transaction) -> str:
+        async with self._commit_lock:
+            return await self._submit_transaction(transaction)
+
+    async def _submit_transaction(self, transaction: Transaction) -> str:
         for output in transaction.outputs:
             _decode_sha256_hex(output.recipient)
         tx_id = transaction.tx_id
@@ -501,11 +514,16 @@ class NodeStore:
             for row in pending:
                 staged.apply(row.transaction, verify_ed25519)
             staged.apply(transaction, verify_ed25519)
-            await pool.add(transaction)
+            await pool.clear_rejection(bytes.fromhex(tx_id))
+        pool.publish({**pool.entries, tx_id: transaction})
         self._publish(transaction)
         return tx_id
 
     async def get_transaction_status(self, tx_id: str) -> tuple[TransactionStatus, int]:
+        async with self._commit_lock:
+            return await self._get_transaction_status(tx_id)
+
+    async def _get_transaction_status(self, tx_id: str) -> tuple[TransactionStatus, int]:
         tx_hash = _decode_sha256_hex(tx_id, "Идентификатор транзакции")
         async with self._transaction() as db:
             height = await db.scalar(
@@ -536,26 +554,25 @@ class NodeStore:
 
     async def pending_count(self) -> int:
         async with self._transaction() as db:
-            return (await db.execute(select(func.count()).select_from(mempool))).scalar_one()
+            return len(Mempool(db).entries)
 
     async def list_transactions(
+        self, offset: int, limit: int
+    ) -> list[tuple[str, TransactionStatus, int, int | None, str, tuple[str, ...]]]:
+        async with self._commit_lock:
+            return await self._list_transactions(offset, limit)
+
+    async def _list_transactions(
         self, offset: int, limit: int
     ) -> list[tuple[str, TransactionStatus, int, int | None, str, tuple[str, ...]]]:
         confirmed = canonical_transactions.c
         history = union_all(
             select(
-                mempool.c.tx_id.label("tx_id"),
-                literal(0).label("source"),
-                literal(0).label("height"),
-                literal_column("rowid").label("position"),
-                literal(None).label("block_hash"),
-            ),
-            select(
-                func.lower(func.hex(confirmed.tx_id)),
-                literal(1),
-                confirmed.block_height,
-                confirmed.tx_position,
-                confirmed.block_hash,
+                func.lower(func.hex(confirmed.tx_id)).label("tx_id"),
+                literal(1).label("source"),
+                confirmed.block_height.label("height"),
+                confirmed.tx_position.label("position"),
+                confirmed.block_hash.label("block_hash"),
             ),
             select(
                 func.lower(func.hex(rejected_transactions.c.tx_id)),
@@ -567,6 +584,21 @@ class NodeStore:
         ).subquery()
         async with self._transaction() as db:
             tip = await _tip_height(db)
+            pending_rows = list(Mempool(db).entries.items())
+            result = []
+            for tx_id, transaction in pending_rows[offset : offset + limit]:
+                sender = (
+                    hashlib.sha256(transaction.inputs[0].public_key).hexdigest()
+                    if transaction.inputs
+                    else ""
+                )
+                recipients = tuple(
+                    output.recipient for output in transaction.outputs if output.recipient != sender
+                ) or tuple(output.recipient for output in transaction.outputs)
+                result.append((tx_id, TransactionStatus.PENDING, 0, None, sender, recipients))
+            remaining = limit - len(result)
+            if remaining == 0:
+                return result
             rows = await db.execute(
                 select(history)
                 .order_by(
@@ -575,15 +607,12 @@ class NodeStore:
                     history.c.position.desc(),
                     history.c.tx_id,
                 )
-                .offset(offset)
-                .limit(limit)
+                .offset(max(0, offset - len(pending_rows)))
+                .limit(remaining)
             )
-            result = []
             for tx_id, source, height, position, block_hash in rows:
                 confirmations = tip - height + 1 if source == 1 else 0
-                if source == 0:
-                    status = TransactionStatus.PENDING
-                elif source == 2:
+                if source == 2:
                     status = TransactionStatus.REJECTED
                 else:
                     status = (
@@ -592,10 +621,7 @@ class NodeStore:
                         else TransactionStatus.CONFIRMED
                     )
                 transaction = None
-                if source == 0:
-                    pending = await Mempool(db).get(tx_id)
-                    transaction = None if pending is None else pending.transaction
-                elif source == 1:
+                if source == 1:
                     payload = await self._blocks.read_block(block_hash, emit_activity=False)
                     if payload is not None:
                         block = Block.from_bytes(payload)

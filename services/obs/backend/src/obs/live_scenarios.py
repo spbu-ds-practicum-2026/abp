@@ -557,8 +557,14 @@ class LiveScenarios:
         synchronized = []
         for node in snapshot["nodes"]:
             for peer in node["connections"]:
-                self.live.emit(node["address"], peer["address"], "hashes", node["tip"], height=node["height"])
-                if peer["synced"] and peer["height"] == node["height"] and peer["tip"] == node["tip"]:
+                self.live.emit(
+                    node["address"], peer["address"], "hashes", node["tip"], height=node["height"]
+                )
+                if (
+                    peer["synced"]
+                    and peer["height"] == node["height"]
+                    and peer["tip"] == node["tip"]
+                ):
                     synchronized.append(
                         {"node": node["id"], "peer": peer["address"], "height": node["height"]}
                     )
@@ -579,10 +585,14 @@ class LiveScenarios:
             )
         for node in local_nodes:
             for peer in node["connections"]:
-                self.live.emit(node["address"], peer["address"], "hashes", node["tip"], height=node["height"])
+                self.live.emit(
+                    node["address"], peer["address"], "hashes", node["tip"], height=node["height"]
+                )
         genesis_set = {node["genesis"] for node in local_nodes}
         if len(genesis_set) > 1:
-            return result("failed", "У локальных нод различается genesis", genesis=sorted(genesis_set))
+            return result(
+                "failed", "У локальных нод различается genesis", genesis=sorted(genesis_set)
+            )
         tips = {node["tip"] for node in local_nodes}
         heights = {node["id"]: node["height"] for node in local_nodes}
         addresses_match = all(
@@ -607,13 +617,15 @@ class LiveScenarios:
         active_sessions = sum(len(node["connections"]) for node in local_nodes)
         shard_ok = True
         async with self.live.lock:
-            for i, (store, _) in self.live.nodes.items():
+            for store, _ in self.live.nodes.values():
                 _, height, digest = await store.canonical_summary()
                 block = await store.read_block(digest)
                 if block is None or block.block_hash != digest or block.header.height != height:
                     shard_ok = False
         if not shard_ok:
-            return result("failed", "Шард не подтвердил текущую вершину одной из нод", heights=heights)
+            return result(
+                "failed", "Шард не подтвердил текущую вершину одной из нод", heights=heights
+            )
         if active_sessions == 0:
             return result("inconclusive", "Нет активных P2P-сессий между нодами", heights=heights)
         if len(tips) > 1 or not addresses_match:
@@ -652,21 +664,30 @@ class LiveScenarios:
                         failure = "Индекс и тело блока расходятся"
                     elif check == "proof" and height and not block.has_valid_proof():
                         failure = "Блок не проходит проверку Proof of Work"
-                    elif (check == "parent" and height
-                          and bytes.fromhex(block.header.prev_hash) != hashes.get(height - 1)):
+                    elif (
+                        check == "parent"
+                        and height
+                        and bytes.fromhex(block.header.prev_hash) != hashes.get(height - 1)
+                    ):
                         failure = "Родитель не совпадает с каноническим индексом"
                     if failure:
                         break
                 pending = await store.pending_write()
                 if await store.canonical_summary() != summary:
-                    return result("inconclusive", "Цепочка изменилась во время проверки; повторите её", node=i)
+                    return result(
+                        "inconclusive", "Цепочка изменилась во время проверки; повторите её", node=i
+                    )
                 if failure:
                     return result("failed", failure, node=i, height=height)
                 rows.append({"node": i, "from": indices[0], "to": tip, "pending": pending})
         if check in {"proof", "parent"} and not any(row["to"] > 0 for row in rows):
             return result("inconclusive", "Цепочка пока содержит только genesis", nodes=rows)
         if check == "index" and any(row["pending"] for row in rows):
-            return result("inconclusive", "Канонические блоки читаются, остались отложенные записи", nodes=rows)
+            return result(
+                "inconclusive",
+                "Канонические блоки читаются, остались отложенные записи",
+                nodes=rows,
+            )
         messages = {
             "proof": "Проверены хеши, PoW и разбор тел выбранных блоков",
             "parent": "Родители выбранных блоков совпадают с каноническим индексом",

@@ -36,7 +36,9 @@ enum Command {
     Tui,
 
     /// Create a wallet and print its address
-    CreateWallet { filepath: PathBuf },
+    CreateWallet {
+        filepath: PathBuf,
+    },
 
     /// Get the wallet balance
     GetBalance,
@@ -51,10 +53,17 @@ enum Command {
 
         #[arg(value_parser = clap::value_parser!(u64).range(1..))]
         amount: u64,
+        #[arg(long = "save-signed")]
+        save_signed: Option<PathBuf>,
+    },
+    SubmitSigned {
+        filepath: PathBuf,
     },
 
     /// Get the status of a transaction
-    Status { txid: String },
+    Status {
+        txid: String,
+    },
 }
 
 async fn handle_command(cli: Cli) -> Result<(), ClientError> {
@@ -86,11 +95,21 @@ async fn handle_command(cli: Cli) -> Result<(), ClientError> {
                 response.balance, response.block_height
             );
         }
-        Command::Send { recipient, amount } => {
+        Command::Send {
+            recipient,
+            amount,
+            save_signed,
+        } => {
             let recipient = recipient_address(&recipient)?;
             let key = store.read_key(&prompt_password("Wallet password: ")?)?;
-            println!("{}", client.send(&key, &recipient, amount).await?);
+            println!(
+                "{}",
+                client
+                    .send_with_saved(&key, &recipient, amount, save_signed.as_deref())
+                    .await?
+            );
         }
+        Command::SubmitSigned { filepath } => println!("{}", client.submit_saved(&filepath).await?),
         Command::Status { txid } => {
             let response = client.status(txid).await?;
             println!(

@@ -81,11 +81,20 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 COPY services/obs/frontend/ ./
 RUN npm run build
 
+FROM rust:1.98-bookworm AS build-client
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler && rm -rf /var/lib/apt/lists/*
+WORKDIR /app/services/client
+COPY services/client/Cargo.toml services/client/Cargo.lock services/client/build.rs ./
+COPY services/client/src/ src/
+COPY proto/pmwallet/v1/node.proto /app/proto/pmwallet/v1/node.proto
+RUN cargo build --locked --release
+
 FROM runtime AS obs
 COPY --from=install-obs /opt/venv /opt/venv
 COPY --from=build-obs-ui /app/services/obs/frontend/dist/ /app/services/obs/frontend/dist/
+COPY --from=build-client /app/services/client/target/release/client /usr/local/bin/pmwallet-cli
 WORKDIR /app
-ENV DEMO_HOST=0.0.0.0 PYTHONDONTWRITEBYTECODE=1 OBS_FRONTEND_DIST=/app/services/obs/frontend/dist
+ENV DEMO_HOST=0.0.0.0 PYTHONDONTWRITEBYTECODE=1 OBS_FRONTEND_DIST=/app/services/obs/frontend/dist PMWALLET_CLI=/usr/local/bin/pmwallet-cli
 EXPOSE 8787
 CMD ["python", "-m", "obs"]
 

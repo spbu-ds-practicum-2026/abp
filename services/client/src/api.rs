@@ -5,8 +5,9 @@ use crate::pmwallet_proto::{
     GetTransactionStatusResponse, PrepareTransactionRequest, SubmitTransactionRequest,
 };
 use crate::transaction::{address, sign_transaction};
+use prost::Message;
 use ring::signature::Ed25519KeyPair;
-use std::{error::Error, future::Future, io, time::Duration};
+use std::{error::Error, future::Future, io, path::Path, time::Duration};
 use tonic::{Code, Response, Status, transport::Channel};
 
 pub type ClientError = Box<dyn Error + Send + Sync>;
@@ -54,6 +55,16 @@ impl NodeClient {
         recipient: &str,
         amount: u64,
     ) -> Result<String, ClientError> {
+        self.send_with_saved(key, recipient, amount, None).await
+    }
+
+    pub async fn send_with_saved(
+        &self,
+        key: &Ed25519KeyPair,
+        recipient: &str,
+        amount: u64,
+        saved: Option<&Path>,
+    ) -> Result<String, ClientError> {
         let recipient = recipient_address(recipient)?;
         let request = PrepareTransactionRequest {
             sender_public_key: public_key(key).to_vec(),
@@ -76,6 +87,10 @@ impl NodeClient {
         let request = SubmitTransactionRequest {
             signed_transaction: Some(sign_transaction(unsigned, key, &recipient, amount)?),
         };
+        if let Some(path) = saved {
+            let signed = request.signed_transaction.as_ref().unwrap();
+            std::fs::write(path, signed.encode_to_vec())?;
+        }
         let (submitted, _) = call_nodes(
             &self.nodes[index..],
             self.report_failures,
@@ -84,6 +99,22 @@ impl NodeClient {
         )
         .await?;
         Ok(submitted.tx_id)
+    }
+
+    pub async fn submit_saved(&self, path: &Path) -> Result<String, ClientError> {
+        let signed_transaction =
+            crate::pmwallet_proto::Transaction::decode(std::fs::read(path)?.as_slice())?;
+        let request = SubmitTransactionRequest {
+            signed_transaction: Some(signed_transaction),
+        };
+        let (response, _) = call_nodes(
+            &self.nodes,
+            self.report_failures,
+            request,
+            |mut client, request| async move { client.submit_transaction(request).await },
+        )
+        .await?;
+        Ok(response.tx_id)
     }
 }
 

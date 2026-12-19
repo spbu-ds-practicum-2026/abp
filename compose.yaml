@@ -19,12 +19,52 @@ services:
       start_period: 30s
       retries: 5
 
+  shard-2:
+    build:
+      context: .
+      target: shard
+    environment:
+      PMWALLET_CONFIG_FILE: /etc/pmwallet/shard.toml
+    configs:
+      - source: shard-config
+        target: /etc/pmwallet/shard.toml
+    volumes:
+      - shard-2-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-B", "-m", "shard.healthcheck"]
+      interval: 10s
+      timeout: 15s
+      start_period: 30s
+      retries: 5
+
+  shard-3:
+    build:
+      context: .
+      target: shard
+    environment:
+      PMWALLET_CONFIG_FILE: /etc/pmwallet/shard.toml
+    configs:
+      - source: shard-config
+        target: /etc/pmwallet/shard.toml
+    volumes:
+      - shard-3-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-B", "-m", "shard.healthcheck"]
+      interval: 10s
+      timeout: 15s
+      start_period: 30s
+      retries: 5
+
   node:
     build:
       context: .
       target: node
     depends_on:
       shard:
+        condition: service_healthy
+      shard-2:
+        condition: service_healthy
+      shard-3:
         condition: service_healthy
     environment:
       PMWALLET_CONFIG_FILE: /etc/pmwallet/node.toml
@@ -73,6 +113,8 @@ services:
 volumes:
   node-state:
   shard-data:
+  shard-2-data:
+  shard-3-data:
 
 configs:
   node-config:
