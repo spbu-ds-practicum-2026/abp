@@ -716,10 +716,11 @@ onBeforeUnmount(() => {
         </select>
         <p class="scenario-description">{{ catalog[selected][1] }}</p>
         <div class="run-status" :class="scenarioStatus" role="status"><i></i>{{ scenarioLabel }}</div>
+        <p v-if="scenarioStatus === 'failed' && frame.error" class="scenario-error" role="alert">{{ frame.error }}</p>
         <div class="toolbar run-controls">
-          <button type="button" class="button primary grow" :disabled="Boolean(pending) || connection !== 'open'" @click="control(busy ? (frame.paused ? 'resume' : 'pause') : selected)">
+          <button type="button" class="button primary" :disabled="Boolean(pending) || connection !== 'open'" @click="control(busy ? (frame.paused ? 'resume' : 'pause') : selected)">
             <ui-icon :name="busy && !frame.paused ? 'pause' : 'play'"></ui-icon>
-            {{ busy ? (frame.paused ? 'Продолжить' : 'Пауза') : 'Запустить сценарий' }}
+            <span>{{ busy ? (frame.paused ? 'Продолжить' : 'Пауза') : 'Запустить сценарий' }}</span>
           </button>
           <label v-if="isLab" class="speed-control">Скорость
           <select aria-label="Скорость сценария" :value="frame.speed + 'x'" :disabled="Boolean(pending)" @change="control($event.target.value)">

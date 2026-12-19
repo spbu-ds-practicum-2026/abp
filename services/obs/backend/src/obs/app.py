@@ -126,14 +126,27 @@ class Console:
             await self.lab.run(case)
             self.status = "passed"
         except Exception as e:
-            logging.getLogger(__name__).exception("Scenario failed")
+            logging.getLogger(__name__).exception("Scenario %s failed", case)
+            step = self.events[-1] if self.events else None
+            if isinstance(e, TimeoutError):
+                message = "Истекло время ожидания ответа"
+            elif isinstance(e, grpc.aio.AioRpcError):
+                message = f"Ошибка gRPC ({e.code().name})"
+                if e.details():
+                    message += f" — {e.details()}"
+            elif isinstance(e, (AssertionError, ValueError)) and str(e):
+                message = str(e)
+            else:
+                message = "Внутренняя ошибка стенда. Подробности записаны в журнал сервера"
+            if step:
+                message += f". Последний шаг — {step['op']}: {step['text']}"
             self.status = "failed"
             self.events.append(
                 {
                     "src": "",
                     "dst": "",
                     "op": type(e).__name__,
-                    "text": str(e) or "Ошибка прогона",
+                    "text": message,
                     "kind": "error",
                     "data": {},
                     "time": time.time(),
@@ -244,6 +257,7 @@ class Console:
                 frame = {
                     "state": self.current_state(),
                     "status": self.status,
+                    "error": sent[-1]["text"] if self.status == "failed" else None,
                     "case": self.case,
                     "paused": not self.gate.is_set() or self.step,
                     "speed": self.speed,

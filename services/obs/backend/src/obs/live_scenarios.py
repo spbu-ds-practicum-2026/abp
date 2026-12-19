@@ -48,7 +48,7 @@ CATALOG = {
     ),
     "all": (
         "Сквозной прогон 1–4",
-        "Последовательно запускает все сценарии тест-плана на подключённых нодах реального блокчейна.",
+        "Последовательно запускает сценарии с первого по четвёртый. Повтор доставки запускается отдельно.",
         "e2e",
     ),
     "i1": (
@@ -201,7 +201,8 @@ class LiveScenarios:
         try:
             if self.run["case"] == "demo":
                 probes = {"demo": self.demonstration}
-            for case in probes if self.run["case"] == "all" else (self.run["case"],):
+            cases = ("1", "2", "3", "4") if self.run["case"] == "all" else (self.run["case"],)
+            for case in cases:
                 self.run["active_case"] = case
                 self.publish()
                 try:
@@ -243,6 +244,9 @@ class LiveScenarios:
         except Exception:
             log.exception("Live scenario failed")
             self.run["status"] = "failed"
+            self.run["message"] = (
+                "Внутренняя ошибка проверки сети. Подробности записаны в журнал сервера"
+            )
         finally:
             self.run["broadcasting"] = False
             self.publish()
@@ -517,16 +521,23 @@ class LiveScenarios:
         async with self.live.lock:
             if len(self.live.nodes) < 2:
                 return result("inconclusive", "Для сравнения ветвей нужны две локальные ноды")
-            histories = {}
-            for history in self.live.tip_history.values():
+            histories: dict[int, set[str]] = {}
+            for i in self.live.nodes:
+                history = self.live.tip_history[i]
                 for height, digest in history:
                     histories.setdefault(height, set()).add(digest.hex())
-            summaries = [await store.canonical_summary() for store, _ in self.live.nodes.values()]
+            stores = [store for store, _ in self.live.nodes.values()]
+            summaries = [await store.canonical_summary() for store in stores]
             height = min(item[1] for item in summaries)
-            common = [
-                (await store.canonical_hashes_at([height])).get(height)
-                for store, _ in self.live.nodes.values()
-            ]
+            heights = sorted({height, *(h for h in histories if h <= height)})
+            current = [await store.canonical_hashes_at(heights) for store in stores]
+            if [await store.canonical_summary() for store in stores] != summaries:
+                return result("inconclusive", "Канонический индекс изменился во время сверки")
+            common = [hashes.get(height) for hashes in current]
+            for hashes in current:
+                for h, digest in hashes.items():
+                    if h in histories:
+                        histories[h].add(digest.hex())
         different = {h: sorted(hashes) for h, hashes in histories.items() if len(hashes) > 1}
         if len({summary[0] for summary in summaries}) > 1:
             return result("failed", "У локальных нод различается genesis")
@@ -659,7 +670,16 @@ class LiveScenarios:
                 failure = None
                 for height in indices:
                     digest = hashes.get(height)
-                    block = await store.read_block(digest) if digest else None
+                    try:
+                        block = await store.read_block(digest) if digest else None
+                    except grpc.aio.AioRpcError as error:
+                        return result(
+                            "failed" if check == "shard" else "inconclusive",
+                            f"Шард ноды {i} не вернул блок #{height}",
+                            node=i,
+                            height=height,
+                            code=error.code().name,
+                        )
                     if block is None or block.header.height != height or block.block_hash != digest:
                         failure = "Индекс и тело блока расходятся"
                     elif check == "proof" and height and not block.has_valid_proof():

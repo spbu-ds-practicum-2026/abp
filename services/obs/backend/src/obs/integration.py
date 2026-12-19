@@ -262,27 +262,29 @@ async def outage(lab):
     after = node.snapshot(lab.addresses, lab.tx)
     check(
         all(before[k] == after[k] for k in ("hash", "outputs", "index", "balances", "blocks")),
-        "Частичная фиксация на N1",
+        "N1 изменил каноническую цепочку, пока шард A был недоступен",
     )
+    check(await node.store.pending_write(), "N1 не сохранил блок #4 в очереди повторной записи")
     await node.shard("A", True)
     await lab.event(
-        "N1", "N1A", "Retry", "Шард A восстановлен · повторяем тот же блок", hash=digest
+        "N1", "N1A", "Retry", "Шард A восстановлен · ждём повторной записи из очереди", hash=digest
     )
-    async with asyncio.timeout(10):
-        while True:
-            try:
-                check(
-                    await node.store.submit_mined_block(candidate), "Не удалось зафиксировать блок"
-                )
-                break
-            except grpc.aio.AioRpcError as e:
-                if e.code() != grpc.StatusCode.UNAVAILABLE:
-                    raise
-                await asyncio.sleep(0.25)
+    tip = await node.store.wait_for_tip(bytes.fromhex(before["hash"]), timeout=15)
+    check(tip == candidate.block_hash, "N1 не зафиксировал блок #4 после восстановления шарда A")
+    try:
+        async with asyncio.timeout(5):
+            while await node.store.pending_write():
+                await asyncio.sleep(0.1)
+    except TimeoutError as e:
+        raise AssertionError("Блок #4 остался в очереди N1 после фиксации") from e
+    check(
+        await node.store.submit_mined_block(candidate),
+        "N1 не подтвердил повторную отправку зафиксированного блока #4",
+    )
     await lab.committed("N1", candidate)
     check(
         sum(b["hash"] == digest for b in node.snapshot(lab.addresses, lab.tx)["blocks"]) == 1,
-        "Дубликат блока",
+        "После повтора на шардах N1 должна остаться одна запись блока #4",
     )
     await lab.audit((1000, 0, 0), [])
 

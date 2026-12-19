@@ -541,9 +541,12 @@ select { cursor: pointer; padding-right: 22px; }
 .run-status.passed { color: #9de9bb; background: #203c31; }
 .run-status.failed { color: #ffa59b; background: #392626; }
 .run-status.inconclusive { color: #edba80; background: #352c21; }
+.scenario-error { color: #ffa59b; font-size: 13px; overflow-wrap: anywhere; margin: 0 0 10px; }
 .toolbar { display: flex; align-items: center; gap: 8px; }
 .grow { flex: 1; min-width: 0; }
-.run-controls { margin-bottom: 8px; }
+.run-controls { flex-wrap: wrap; margin-bottom: 8px; }
+.run-controls .primary { flex: 1 1 auto; white-space: normal; }
+.run-controls .primary .icon { flex-shrink: 0; }
 .speed-control { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .step-nav { margin-bottom: 8px; }
 .step-counter {
