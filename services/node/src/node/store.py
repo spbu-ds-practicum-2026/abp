@@ -392,6 +392,18 @@ class NodeStore:
     async def get_tip_header(self) -> BlockHeader:
         return (await self.get_tip_block()).header
 
+    async def restore_tip(self, block: Block, expected: bytes) -> None:
+        if block.block_hash != expected:
+            raise ValueError("Peer returned a different tip")
+        # A duplicated final Merkle leaf can leave the root unchanged.
+        if len({tx.tx_id for tx in block.transactions}) != len(block.transactions):
+            raise ValueError("Duplicate transactions in restored block")
+        async with self._commit_lock:
+            if await self.get_tip_hash() == expected:
+                await self._blocks.save_validated_block(block)
+                self._tip_cache = block
+                log.info("Restored missing tip from peer", height=block.header.height)
+
     async def get_tip_block(self) -> Block:
         tip = await self.get_tip_hash()
         payload = await self._blocks.read_block(tip)

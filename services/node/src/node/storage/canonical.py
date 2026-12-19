@@ -194,6 +194,9 @@ class CanonicalState:
         while candidate.height > current.height:
             added.append(candidate)
             candidate = await self._reference(db, candidate.prev_hash)
+        while current.height > candidate.height:
+            detached.append(current)
+            current = await self._reference(db, current.prev_hash)
         while current != candidate:
             detached.append(current)
             added.append(candidate)
@@ -263,7 +266,7 @@ class CanonicalState:
         known_blocks: dict[bytes, Block] | None = None,
         prevalidated: tuple[bytes, dict[Outpoint, TxOutput], ChainUpdate] | None = None,
     ) -> bool:
-        """Publish a longer stored branch after validating it against its common ancestor."""
+        """Publish a stored branch with greater cumulative work after validating it against its common ancestor."""
         if (
             prevalidated is not None
             and initial_utxos is None
@@ -302,11 +305,13 @@ class CanonicalState:
                     ancestor, detached, added = candidate, [], [candidate]
                 else:
                     current = await self._reference(db, tip)
-                    if candidate.height <= current.height:
+                    if candidate == current:
                         return False
                     if initial_utxos is not None:
                         raise ValueError("Начальные UTXO задаются при фиксации genesis-блока")
                     ancestor, detached, added = await self._fork(db, current, candidate)
+                    if not added:
+                        return False
                 before = await load_utxos(db)
                 undo = defaultdict(dict)
                 if detached:
@@ -324,8 +329,10 @@ class CanonicalState:
                 initial_utxos.outputs.copy() if initial_utxos is not None else before.copy()
             )
             orphaned_blocks: list[tuple[Transaction, ...]] = []
+            removed_work = 0
             for ref in detached:
                 block = await self._block(ref, known_blocks)
+                removed_work += block.header.block_work
                 orphaned_blocks.append(block.transactions[1:])
                 for position, transaction in reversed(tuple(enumerate(block.transactions))):
                     tx_id = transaction.tx_id
@@ -356,6 +363,8 @@ class CanonicalState:
                 staged.append((ref, block, spent))
                 parent = block
 
+            if detached and sum(b.header.block_work for _, b, _ in staged) <= removed_work:
+                return False
             async with self._engine.begin() as db:
                 await db.exec_driver_sql("BEGIN IMMEDIATE")
                 if await _tip_hash(db) != tip:
