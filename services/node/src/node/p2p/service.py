@@ -4,6 +4,7 @@ import secrets
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from math import isfinite
+from pathlib import Path
 from typing import TypedDict, TypeGuard
 
 import grpc
@@ -52,9 +53,7 @@ def _is_index(value: object) -> TypeGuard[int]:
 
 def _valid_hex_hash(value: object) -> TypeGuard[str]:
     return (
-        isinstance(value, str)
-        and len(value) == 64
-        and all(c in "0123456789abcdef" for c in value)
+        isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
     )
 
 
@@ -96,6 +95,7 @@ class P2PService:
         advertise: PeerAddress | None,
         seeds: Iterable[PeerAddress] = (),
         *,
+        seeds_file: str = "",
         node_id: str | None = None,
         node_name: str = "",
         interval: float = 5.0,
@@ -111,6 +111,8 @@ class P2PService:
         self.mempool_interval = mempool_interval
         self._discovered = asyncio.Event()
         self.peers = set(seeds)
+        self.seeds_file = Path(seeds_file) if seeds_file else None
+        self._file_seeds: set[PeerAddress] = set()
         self.server: asyncio.Server | None = None
         self._started = False
         self._sync_task: asyncio.Task[None] | None = None
@@ -407,10 +409,32 @@ class P2PService:
             case _:
                 raise ProtocolError("Unknown P2P message")
 
+    async def _refresh_seeds(self) -> None:
+        if self.seeds_file is None:
+            return
+        try:
+            content = await asyncio.to_thread(self.seeds_file.read_text, encoding="utf-8")
+        except FileNotFoundError:
+            content = ""
+        except (OSError, UnicodeError) as error:
+            log.warning("Cannot read P2P seeds", error=str(error))
+            return
+        seeds: set[PeerAddress] = set()
+        for address in content.replace(",", "\n").splitlines():
+            peer = self._parse_peer_address(address)
+            if peer and peer != self.advertised_peer and not peer.session_only:
+                seeds.add(peer)
+            if len(seeds) >= MAX_PEERS:
+                break
+        for peer in self._file_seeds - seeds - self.peers:
+            self.failures.pop(peer, None)
+        self._file_seeds = seeds
+
     async def _run(self) -> None:
         while True:
+            await self._refresh_seeds()
             connected = self._connected_addresses()
-            for peer in self.peers:
+            for peer in self.peers | self._file_seeds:
                 if peer in connected or peer in self._outgoing:
                     continue
                 task = asyncio.create_task(self._sync(peer))
@@ -551,9 +575,25 @@ class P2PService:
         if isinstance(peers, list):
             for address in peers[:MAX_PEERS]:
                 await self._remember(address)
-        _, local, _ = await self.store.canonical_summary()
-        if height > local:
-            await self._sync_blocks(link, local, height)
+        _, local, tip = await self.store.canonical_summary()
+        # A local index can outlive a shard volume. Only restore the exact
+        # committed header and Merkle-bound body, never a peer-selected tip.
+        if not link.initialized:
+            try:
+                await self.store.read_block(tip, emit_activity=False)
+            except grpc.aio.AioRpcError as error:
+                if error.code() != grpc.StatusCode.NOT_FOUND:
+                    raise
+                reply = await link.request({"type": "get_blocks", "hash": tip.hex()})
+                if reply.get("block") is not None:
+                    restored = Block.from_bytes(json.dumps(reply["block"]).encode())
+                    await self.store.restore_tip(restored, tip)
+        if height > local or (
+            link.remote_tip
+            and link.remote_tip != tip.hex()
+            and not await self.store.has_block(bytes.fromhex(link.remote_tip))
+        ):
+            await self._sync_blocks(link, min(local, height), height)
         if not link.remote_interval or not link.initialized:
             await self._sync_transactions(link)
             link.initialized = True
@@ -623,7 +663,9 @@ class P2PService:
                 ):
                     return
                 limit = min(MAX_BLOCKS_BATCH, remote_tip - height + 1)
-                reply = await link.request({"type": "blocks", "from_height": height, "limit": limit})
+                reply = await link.request(
+                    {"type": "blocks", "from_height": height, "limit": limit}
+                )
                 batch = reply.get("blocks")
                 if not isinstance(batch, list) or len(batch) > limit:
                     raise ProtocolError("Invalid blocks response")

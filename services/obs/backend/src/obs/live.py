@@ -175,7 +175,8 @@ class LiveNetwork:
     def observe_shard(self, i, endpoint, kind, height, ref):
         node, shard = self.address(i), f"shard:{i}"
         stats = self.shard_stats.setdefault(i, {}).setdefault(
-            endpoint, {"writes": 0, "reads": 0, "last_op": None, "last_height": None, "last_at": None}
+            endpoint,
+            {"writes": 0, "reads": 0, "last_op": None, "last_height": None, "last_at": None},
         )
         if kind == "PutBlock":
             stats["writes"] += 1
@@ -288,7 +289,9 @@ class LiveNetwork:
             container = await stack.enter_async_context(make_async_container(NodeProvider(config)))
             store = await container.get(NodeStore)
             tip = await store.get_tip_header()
-            if tip.difficulty_bits != config.genesis_difficulty_bits:
+            genesis_hash, _, _ = await store.canonical_summary()
+            genesis = await store.read_block(genesis_hash)
+            if genesis is None or genesis.header.difficulty_bits != config.genesis_difficulty_bits:
                 raise ValueError("Stored chain has a different difficulty")
             tips = deque([(tip.height, tip.block_hash)], maxlen=32)
             for service, port in (

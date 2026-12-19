@@ -49,6 +49,7 @@ class NodeConfig:
     p2p_port: Port = 0
     p2p_advertise: str = ""
     p2p_seeds: str = ""
+    p2p_seeds_file: str = "p2p-seeds.txt"
     telemetry_url: str = ""
     telemetry_token: str = field(default="", repr=False)
     p2p_interval: PositiveFinite = 5.0
@@ -59,7 +60,7 @@ class NodeConfig:
 
     @property
     def p2p_enabled(self) -> bool:
-        return bool(self.p2p_port or self.seed_peers)
+        return bool(self.p2p_port or self.seed_peers or self.p2p_seeds_file.strip())
 
     def __post_init__(self) -> None:
         self.node_name = self.node_name.strip()

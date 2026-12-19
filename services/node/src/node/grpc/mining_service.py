@@ -70,7 +70,12 @@ class MiningService(MiningServiceBase):
         while True:
             if await self._store.pending_write():
                 raise GRPCError(Status.UNAVAILABLE, "Узел завершает запись блока")
-            parent = await self._store.get_tip_block()
+            try:
+                parent = await self._store.get_tip_block()
+            except grpc.aio.AioRpcError as error:
+                if error.code() == grpc.StatusCode.NOT_FOUND:
+                    raise GRPCError(Status.UNAVAILABLE, "На шарде нет вершины цепочки") from error
+                raise
             transactions = await self._store.mining_transactions()
             if await self._store.get_tip_hash() != parent.block_hash:
                 continue

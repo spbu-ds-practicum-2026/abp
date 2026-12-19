@@ -154,12 +154,6 @@ class Session(Link):
     def broadcast(self, item: Block | Transaction) -> None:
         if self._key(item) in self._known:
             return
-        if (
-            isinstance(item, Block)
-            and self.remote_height is not None
-            and item.header.height < self.remote_height
-        ):
-            return
         if self._outbox.full():
             # Never block a local commit or drop a healthy link during catch-up bursts.
             return
@@ -235,7 +229,7 @@ class Session(Link):
 
     def _schedule_sync(self, height: int) -> None:
         if self._sync_pending:
-            self._pending_sync_height = max(self._pending_sync_height or 0, height)
+            self._pending_sync_height = height
             return
         if self._inbox.full():
             raise ProtocolError("Peer backlog exceeded")
@@ -301,7 +295,7 @@ class Session(Link):
         while True:
             msg = await self._inbox.get()
             if msg["type"] == "sync":
-                target = max(msg["height"], self.remote_height or 0)
+                target = self.remote_height if self.remote_height is not None else msg["height"]
                 while True:
                     self._pending_sync_height = None
                     synced_tip = self.remote_tip
@@ -312,7 +306,7 @@ class Session(Link):
                     ):
                         self._last_synced_tip = synced_tip
                     next_target = self._pending_sync_height
-                    if next_target is None or next_target <= target:
+                    if next_target is None or self.remote_tip == synced_tip:
                         break
                     target = next_target
                 self._sync_pending = False
