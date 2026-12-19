@@ -9,6 +9,7 @@ from core.miner import Miner
 from miner.config import MinerConfig
 from miner.grpc.generated.pmwallet.mining.v1 import (
     GetBlockTemplateRequest,
+    MiningProgress,
     MiningServiceStub,
     SubmitMinedBlockRequest,
     WaitForTipRequest,
@@ -43,6 +44,30 @@ class MinerRunner:
             raise ValueError("Нода вернула шаблон с другим адресом награды")
 
         stop = Event()
+        loop = asyncio.get_running_loop()
+        attempts = 0
+
+        async def send_progress(progress: MiningProgress) -> None:
+            try:
+                await stub.report_progress(progress)
+            except grpc.aio.AioRpcError, OSError, AttributeError:
+                log.debug("Mining progress was not delivered", exc_info=True)
+
+        def report(candidate: Block) -> None:
+            nonlocal attempts
+            if not hasattr(stub, "report_progress"):
+                return
+            attempts = candidate.header.nonce + 1
+            progress = MiningProgress(
+                miner_address=self._config.miner_address,
+                height=candidate.header.height,
+                nonce=candidate.header.nonce,
+                hash=candidate.block_hash.hex(),
+                attempts=attempts,
+            )
+            loop.call_soon_threadsafe(lambda: asyncio.create_task(send_progress(progress)))
+
+        self._miner.progress = report
         work = asyncio.create_task(asyncio.to_thread(self._miner.mine, block, stop))
         watcher = asyncio.create_task(self._watch_tip(stub, bytes.fromhex(block.header.prev_hash)))
         try:
@@ -64,6 +89,7 @@ class MinerRunner:
             return result.canonical
         finally:
             stop.set()
+            self._miner.progress = None
             if not watcher.done():
                 watcher.cancel()
             await asyncio.gather(work, watcher, return_exceptions=True)

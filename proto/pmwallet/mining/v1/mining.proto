@@ -7,7 +7,10 @@ service MiningService {
   rpc GetBlockTemplate(GetBlockTemplateRequest) returns (GetBlockTemplateResponse);
   rpc WaitForTip(WaitForTipRequest) returns (WaitForTipResponse);
   rpc SubmitMinedBlock(SubmitMinedBlockRequest) returns (SubmitMinedBlockResponse);
+  rpc ReportProgress(MiningProgress) returns (ReportProgressResponse);
 }
+message MiningProgress { string miner_address = 1; uint64 height = 2; uint64 nonce = 3; string hash = 4; uint64 attempts = 5; }
+message ReportProgressResponse {}
 
 message GetBlockTemplateRequest {
   string miner_address = 1;

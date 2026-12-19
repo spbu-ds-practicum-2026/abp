@@ -6,8 +6,9 @@
 __all__ = (
     "GetBlockTemplateRequest",
     "GetBlockTemplateResponse",
-    "MiningServiceBase",
+    "MiningProgress",
     "MiningServiceStub",
+    "ReportProgressResponse",
     "SubmitMinedBlockRequest",
     "SubmitMinedBlockResponse",
     "WaitForTipRequest",
@@ -15,17 +16,11 @@ __all__ = (
 )
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import betterproto2
 import grpc
-import grpclib
-from betterproto2 import grpclib as betterproto2_grpclib
 
 from ....message_pool import default_message_pool
-
-if TYPE_CHECKING:
-    import grpclib.server
 
 _COMPILER_VERSION = "0.10.1"
 betterproto2.check_compiler_version(_COMPILER_VERSION)
@@ -48,6 +43,32 @@ class GetBlockTemplateResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "pmwallet.mining.v1", "GetBlockTemplateResponse", GetBlockTemplateResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class MiningProgress(betterproto2.Message):
+    miner_address: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    height: "int" = betterproto2.field(2, betterproto2.TYPE_UINT64)
+
+    nonce: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
+
+    hash: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    attempts: "int" = betterproto2.field(5, betterproto2.TYPE_UINT64)
+
+
+default_message_pool.register_message("pmwallet.mining.v1", "MiningProgress", MiningProgress)
+
+
+@dataclass(eq=False, repr=False)
+class ReportProgressResponse(betterproto2.Message):
+    pass
+
+
+default_message_pool.register_message(
+    "pmwallet.mining.v1", "ReportProgressResponse", ReportProgressResponse
 )
 
 
@@ -121,70 +142,10 @@ class MiningServiceStub:
             SubmitMinedBlockResponse.FromString,
         )(message)
 
+    def report_progress(self, message: "MiningProgress") -> "ReportProgressResponse":
 
-class MiningServiceBase(betterproto2_grpclib.ServiceBase):
-    """
-    Внутренний интерфейс между нодой и отдельным майнером.
-    """
-
-    async def get_block_template(
-        self, message: "GetBlockTemplateRequest"
-    ) -> "GetBlockTemplateResponse":
-
-        raise grpclib.GRPCError(grpclib.const.Status.UNIMPLEMENTED)
-
-    async def wait_for_tip(self, message: "WaitForTipRequest") -> "WaitForTipResponse":
-
-        raise grpclib.GRPCError(grpclib.const.Status.UNIMPLEMENTED)
-
-    async def submit_mined_block(
-        self, message: "SubmitMinedBlockRequest"
-    ) -> "SubmitMinedBlockResponse":
-
-        raise grpclib.GRPCError(grpclib.const.Status.UNIMPLEMENTED)
-
-    async def __rpc_get_block_template(
-        self, stream: "grpclib.server.Stream[GetBlockTemplateRequest, GetBlockTemplateResponse]"
-    ) -> None:
-        request = await stream.recv_message()
-        assert request is not None
-        response = await self.get_block_template(request)
-        await stream.send_message(response)
-
-    async def __rpc_wait_for_tip(
-        self, stream: "grpclib.server.Stream[WaitForTipRequest, WaitForTipResponse]"
-    ) -> None:
-        request = await stream.recv_message()
-        assert request is not None
-        response = await self.wait_for_tip(request)
-        await stream.send_message(response)
-
-    async def __rpc_submit_mined_block(
-        self, stream: "grpclib.server.Stream[SubmitMinedBlockRequest, SubmitMinedBlockResponse]"
-    ) -> None:
-        request = await stream.recv_message()
-        assert request is not None
-        response = await self.submit_mined_block(request)
-        await stream.send_message(response)
-
-    def __mapping__(self) -> "dict[str, grpclib.const.Handler]":
-        return {
-            "/pmwallet.mining.v1.MiningService/GetBlockTemplate": grpclib.const.Handler(
-                self.__rpc_get_block_template,
-                grpclib.const.Cardinality.UNARY_UNARY,
-                GetBlockTemplateRequest,
-                GetBlockTemplateResponse,
-            ),
-            "/pmwallet.mining.v1.MiningService/WaitForTip": grpclib.const.Handler(
-                self.__rpc_wait_for_tip,
-                grpclib.const.Cardinality.UNARY_UNARY,
-                WaitForTipRequest,
-                WaitForTipResponse,
-            ),
-            "/pmwallet.mining.v1.MiningService/SubmitMinedBlock": grpclib.const.Handler(
-                self.__rpc_submit_mined_block,
-                grpclib.const.Cardinality.UNARY_UNARY,
-                SubmitMinedBlockRequest,
-                SubmitMinedBlockResponse,
-            ),
-        }
+        return self._channel.unary_unary(
+            "/pmwallet.mining.v1.MiningService/ReportProgress",
+            MiningProgress.SerializeToString,
+            ReportProgressResponse.FromString,
+        )(message)

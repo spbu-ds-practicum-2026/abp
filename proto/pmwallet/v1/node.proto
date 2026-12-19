@@ -14,6 +14,47 @@ service NodeService {
 
   rpc GetTransactionStatus(GetTransactionStatusRequest)
       returns (GetTransactionStatusResponse);
+
+  rpc GetNodeStats(GetNodeStatsRequest) returns (GetNodeStatsResponse);
+
+  rpc ListTransactions(ListTransactionsRequest) returns (ListTransactionsResponse);
+  rpc GetMiningProgress(GetMiningProgressRequest) returns (GetMiningProgressResponse);
+  rpc ListBlocks(ListBlocksRequest) returns (ListBlocksResponse);
+}
+message GetMiningProgressRequest {}
+message MiningProgress { string miner_address = 1; uint64 height = 2; uint64 nonce = 3; string hash = 4; uint64 attempts = 5; }
+message GetMiningProgressResponse { repeated MiningProgress miners = 1; }
+message ListBlocksRequest { uint64 offset = 1; uint32 limit = 2; }
+message BlockSummary { uint64 height = 1; string hash = 2; string previous_hash = 3; uint64 nonce = 4; uint64 timestamp = 5; uint32 transactions = 6; }
+message ListBlocksResponse { repeated BlockSummary blocks = 1; bool has_more = 2; }
+
+message GetNodeStatsRequest {}
+
+message GetNodeStatsResponse {
+  uint64 block_height = 1;
+  // Process CPU usage, where 100 means one logical CPU is fully occupied.
+  optional double cpu_percent = 2;
+  // Observed cadence of recent canonical blocks, in blocks per minute.
+  optional double blocks_per_minute = 3;
+}
+
+message ListTransactionsRequest {
+  uint32 offset = 1;
+  uint32 limit = 2;
+}
+
+message TransactionSummary {
+  string tx_id = 1;
+  TransactionStatus status = 2;
+  uint64 confirmations = 3;
+  optional uint64 block_height = 4;
+  string sender = 5;
+  repeated string recipients = 6;
+}
+
+message ListTransactionsResponse {
+  repeated TransactionSummary transactions = 1;
+  bool has_more = 2;
 }
 
 message GetBalanceRequest {

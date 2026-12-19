@@ -11,6 +11,8 @@ class StopSignal(Protocol):
 
 
 class Miner:
+    progress = None
+
     def mine(self, block: Block, stop: StopSignal | None = None) -> bool:
         """Подобрать nonce для текущей сложности блока."""
         bits = block.header.difficulty_bits
@@ -18,9 +20,13 @@ class Miner:
             raise ValueError("Сложность должна быть целым числом от 0 до 256")
 
         while not block.has_valid_proof():
+            if self.progress is not None and block.header.nonce % 4096 == 0:
+                self.progress(block)
             if stop is not None and block.header.nonce % 1024 == 0 and stop.is_set():
                 return False
             block.header.nonce += 1
+        if self.progress is not None:
+            self.progress(block)
         return True
 
     def build_next_block(

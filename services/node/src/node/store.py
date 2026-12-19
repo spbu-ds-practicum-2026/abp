@@ -17,7 +17,7 @@ from core.blockchain import Blockchain, ChainState, ChainUpdate, DetachedBlock, 
 from core.errors import InsufficientFundsError, InvalidAddressError, InvalidTransactionError
 from core.signatures import verify_ed25519
 from core.transaction import Transaction, TxInput, TxOutput, UTXOSet
-from sqlalchemy import func, literal_column, select
+from sqlalchemy import func, literal, literal_column, select, union_all
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -78,6 +78,7 @@ async def _tip_height(db: AsyncConnection) -> int:
 class NodeStore:
     def __init__(self, blocks: BlockStorage) -> None:
         self._blocks = blocks
+        self.mining_progress: dict[str, tuple[int, int, str, int, float]] = {}
         self._tip_condition = asyncio.Condition()
         self._commit_lock = asyncio.Lock()
         self._retry_task: asyncio.Task[None] | None = None
@@ -536,6 +537,91 @@ class NodeStore:
     async def pending_count(self) -> int:
         async with self._transaction() as db:
             return (await db.execute(select(func.count()).select_from(mempool))).scalar_one()
+
+    async def list_transactions(
+        self, offset: int, limit: int
+    ) -> list[tuple[str, TransactionStatus, int, int | None, str, tuple[str, ...]]]:
+        confirmed = canonical_transactions.c
+        history = union_all(
+            select(
+                mempool.c.tx_id.label("tx_id"),
+                literal(0).label("source"),
+                literal(0).label("height"),
+                literal_column("rowid").label("position"),
+                literal(None).label("block_hash"),
+            ),
+            select(
+                func.lower(func.hex(confirmed.tx_id)),
+                literal(1),
+                confirmed.block_height,
+                confirmed.tx_position,
+                confirmed.block_hash,
+            ),
+            select(
+                func.lower(func.hex(rejected_transactions.c.tx_id)),
+                literal(2),
+                literal(0),
+                literal(0),
+                literal(None),
+            ),
+        ).subquery()
+        async with self._transaction() as db:
+            tip = await _tip_height(db)
+            rows = await db.execute(
+                select(history)
+                .order_by(
+                    history.c.source,
+                    history.c.height.desc(),
+                    history.c.position.desc(),
+                    history.c.tx_id,
+                )
+                .offset(offset)
+                .limit(limit)
+            )
+            result = []
+            for tx_id, source, height, position, block_hash in rows:
+                confirmations = tip - height + 1 if source == 1 else 0
+                if source == 0:
+                    status = TransactionStatus.PENDING
+                elif source == 2:
+                    status = TransactionStatus.REJECTED
+                else:
+                    status = (
+                        TransactionStatus.FINALIZED
+                        if confirmations >= 3
+                        else TransactionStatus.CONFIRMED
+                    )
+                transaction = None
+                if source == 0:
+                    pending = await Mempool(db).get(tx_id)
+                    transaction = None if pending is None else pending.transaction
+                elif source == 1:
+                    payload = await self._blocks.read_block(block_hash, emit_activity=False)
+                    if payload is not None:
+                        block = Block.from_bytes(payload)
+                        if position < len(block.transactions):
+                            transaction = block.transactions[position]
+                sender = ""
+                recipients: tuple[str, ...] = ()
+                if transaction is not None:
+                    if transaction.inputs:
+                        sender = hashlib.sha256(transaction.inputs[0].public_key).hexdigest()
+                    recipients = tuple(
+                        output.recipient
+                        for output in transaction.outputs
+                        if output.recipient != sender
+                    ) or tuple(output.recipient for output in transaction.outputs)
+                result.append(
+                    (
+                        tx_id,
+                        status,
+                        confirmations,
+                        height if source == 1 else None,
+                        sender,
+                        recipients,
+                    )
+                )
+            return result
 
     async def pending_transactions(self) -> tuple[Transaction, ...]:
         async with self._transaction() as db:

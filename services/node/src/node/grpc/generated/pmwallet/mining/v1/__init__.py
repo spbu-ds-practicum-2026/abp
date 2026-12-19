@@ -6,8 +6,10 @@
 __all__ = (
     "GetBlockTemplateRequest",
     "GetBlockTemplateResponse",
+    "MiningProgress",
     "MiningServiceBase",
     "MiningServiceStub",
+    "ReportProgressResponse",
     "SubmitMinedBlockRequest",
     "SubmitMinedBlockResponse",
     "WaitForTipRequest",
@@ -48,6 +50,32 @@ class GetBlockTemplateResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "pmwallet.mining.v1", "GetBlockTemplateResponse", GetBlockTemplateResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class MiningProgress(betterproto2.Message):
+    miner_address: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    height: "int" = betterproto2.field(2, betterproto2.TYPE_UINT64)
+
+    nonce: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
+
+    hash: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    attempts: "int" = betterproto2.field(5, betterproto2.TYPE_UINT64)
+
+
+default_message_pool.register_message("pmwallet.mining.v1", "MiningProgress", MiningProgress)
+
+
+@dataclass(eq=False, repr=False)
+class ReportProgressResponse(betterproto2.Message):
+    pass
+
+
+default_message_pool.register_message(
+    "pmwallet.mining.v1", "ReportProgressResponse", ReportProgressResponse
 )
 
 
@@ -121,6 +149,14 @@ class MiningServiceStub:
             SubmitMinedBlockResponse.FromString,
         )(message)
 
+    def report_progress(self, message: "MiningProgress") -> "ReportProgressResponse":
+
+        return self._channel.unary_unary(
+            "/pmwallet.mining.v1.MiningService/ReportProgress",
+            MiningProgress.SerializeToString,
+            ReportProgressResponse.FromString,
+        )(message)
+
 
 class MiningServiceBase(betterproto2_grpclib.ServiceBase):
     """
@@ -140,6 +176,10 @@ class MiningServiceBase(betterproto2_grpclib.ServiceBase):
     async def submit_mined_block(
         self, message: "SubmitMinedBlockRequest"
     ) -> "SubmitMinedBlockResponse":
+
+        raise grpclib.GRPCError(grpclib.const.Status.UNIMPLEMENTED)
+
+    async def report_progress(self, message: "MiningProgress") -> "ReportProgressResponse":
 
         raise grpclib.GRPCError(grpclib.const.Status.UNIMPLEMENTED)
 
@@ -167,6 +207,14 @@ class MiningServiceBase(betterproto2_grpclib.ServiceBase):
         response = await self.submit_mined_block(request)
         await stream.send_message(response)
 
+    async def __rpc_report_progress(
+        self, stream: "grpclib.server.Stream[MiningProgress, ReportProgressResponse]"
+    ) -> None:
+        request = await stream.recv_message()
+        assert request is not None
+        response = await self.report_progress(request)
+        await stream.send_message(response)
+
     def __mapping__(self) -> "dict[str, grpclib.const.Handler]":
         return {
             "/pmwallet.mining.v1.MiningService/GetBlockTemplate": grpclib.const.Handler(
@@ -186,5 +234,11 @@ class MiningServiceBase(betterproto2_grpclib.ServiceBase):
                 grpclib.const.Cardinality.UNARY_UNARY,
                 SubmitMinedBlockRequest,
                 SubmitMinedBlockResponse,
+            ),
+            "/pmwallet.mining.v1.MiningService/ReportProgress": grpclib.const.Handler(
+                self.__rpc_report_progress,
+                grpclib.const.Cardinality.UNARY_UNARY,
+                MiningProgress,
+                ReportProgressResponse,
             ),
         }

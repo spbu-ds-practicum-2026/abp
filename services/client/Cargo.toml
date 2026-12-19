@@ -6,9 +6,14 @@ edition = "2024"
 [dependencies]
 clap = { version = "4.6.8", features = ["derive"] }
 prost = "0.14.6"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
-tonic = "0.14.9"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+ring = "0.17.14"
+rustix = { version = "1.1.6", features = ["termios"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
+tonic = { version = "0.14.9", features = ["tls-webpki-roots"] }
 tonic-prost = "0.14.9"
+zeroize = "1.8"
 
 [build-dependencies]
 tonic-prost-build = "0.14.9"
