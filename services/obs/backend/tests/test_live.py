@@ -232,7 +232,11 @@ class TestLive(unittest.IsolatedAsyncioTestCase):
         outcome = scenarios.snapshot()
         self.assertEqual(outcome["status"], "inconclusive")
         reports = {row["case"]: row for row in outcome["results"]}
-        self.assertEqual(set(reports), set(CATALOG) - {"all", "demo"})
+        self.assertEqual(tuple(reports), ("1", "2", "3", "4"))
+        for case in set(CATALOG) - {*reports, "all", "demo"}:
+            scenarios.start(case, preview["tx"])
+            await scenarios.task
+            reports[case] = scenarios.snapshot()["results"][0]
         for case in ("1", "2", "4", "nodes", "i1", "i3", "i4", "i5"):
             self.assertEqual(reports[case]["status"], "passed", reports[case])
         for case in ("2b", "3", "i2"):
@@ -275,3 +279,35 @@ class TestLive(unittest.IsolatedAsyncioTestCase):
         await live.start()
         self.assertIsNone(live.error)
         await converge(3)
+
+        delayed = await checks.transfer()
+        scenarios.start("2b", delayed["tx"])
+        async with asyncio.timeout(12):
+            while True:
+                event = await events.get()
+                if event.get("kind") == "ScenarioProbe" and event.get("ref") == delayed["tx"]:
+                    break
+            await checks.transfer(delayed["tx"])
+            await scenarios.task
+        retry = scenarios.snapshot()["results"][0]
+        self.assertEqual(retry["status"], "passed", retry)
+        self.assertGreater(retry["data"]["attempts"], 1)
+
+        # A reorganization can publish only the new tip, skipping the competing height.
+        alternative = Miner().build_next_block(second, (), "ef" * 32)
+        extension = Miner().build_next_block(alternative, (), "ef" * 32)
+        await asyncio.gather(*(peer.close() for _, peer in live.nodes.values()))
+        for local_store, _ in live.nodes.values():
+            self.assertFalse(await local_store.accept_peer_block(alternative))
+            self.assertTrue(await local_store.accept_peer_block(extension))
+        for history in live.tip_history.values():
+            self.assertIn((3, third.block_hash), history)
+            self.assertNotIn((3, alternative.block_hash), history)
+        for case in ("3", "i2"):
+            scenarios.start(case, None)
+            await scenarios.task
+            row = scenarios.snapshot()["results"][0]
+            self.assertEqual(row["status"], "passed", row)
+        self.assertEqual(
+            set(row["data"]["competing"][3]), {third.block_hash.hex(), alternative.block_hash.hex()}
+        )

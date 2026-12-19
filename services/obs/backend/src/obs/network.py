@@ -99,6 +99,7 @@ class Node:
             BlockStorage(self.path).open(allocation=allocation)
         )
         self.store = NodeStore(self.storage)
+        stack.push_async_callback(self.store.close)
         await self.store.initialize(8, str(genesis))
         self.peer = ControlledPeer(self.store, "127.0.0.1", 0, None)
         await self.peer.start()

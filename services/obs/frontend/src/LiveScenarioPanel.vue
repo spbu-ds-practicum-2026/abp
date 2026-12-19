@@ -19,6 +19,7 @@ const e2eCatalog = computed(() => catalog.value.filter(item => item.group === "e
 const integrationCatalog = computed(() => catalog.value.filter(item => item.group === "integration"));
 const demoCatalog = computed(() => catalog.value.filter(item => item.group === "demo"));
 const scenario = computed(() => catalog.value.find(item => item.id === selected.value) || catalog.value[0]);
+const failure = computed(() => props.state.results?.find(row => row.status === "failed")?.message || props.state.message);
 const statuses = {
   ready: "Готов к запуску", running: "Выполняется", passed: "Проверки пройдены",
   inconclusive: "Недостаточно наблюдений", failed: "Обнаружена ошибка", stopped: "Остановлен",
@@ -56,6 +57,7 @@ watch(() => props.state.case, next => {
       <div v-if="state.case" class="run-status" :class="state.status" role="status">
         <i></i>{{ statuses[state.status] }}
       </div>
+      <p v-if="state.status === 'failed' && failure" class="scenario-error" role="alert">{{ failure }}</p>
       <div class="toolbar">
         <button v-if="running" type="button" class="button grow" :disabled="pending || state.broadcasting" @click="emit('stop')">
           <ui-icon name="square" /> Остановить
